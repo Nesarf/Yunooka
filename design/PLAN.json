@@ -1,0 +1,82 @@
+{
+  "title": "YunookA：HMYR 的 Android 一整套",
+  "goals": [
+    {
+      "id": "identity",
+      "title": "YunookA 是 HMYR 的 Android 一整套，与 Yunooka 同级",
+      "scope": "project",
+      "status": "active",
+      "parent": null,
+      "after": [],
+      "verifiedBy": [],
+      "touches": ["README.md"],
+      "notes": "一条项目级目标，其余几条在它下面。它不在这门语言的移植矩阵里 —— 那张表说的是「一个系统换一个桌面宿主」，而这一份是另一台机器：系统、SDK、默认软件组、默认语言、开发平台都与 Yunooka 那一套并排，共用同一个语言本体。"
+    },
+    {
+      "id": "host-door",
+      "title": "宿主口：一个 HMYR 程序在安卓里以什么身份存在",
+      "scope": "stage",
+      "status": "open",
+      "parent": "identity",
+      "after": [],
+      "verifiedBy": [],
+      "touches": ["README.md"],
+      "notes": "三条候选：应用里的资源、被别的程序拉起来的组件、由 YunookA 自己托管的壳。三条不等价 —— 选了哪一条，宿主口长什么样就定了。这一条没有答案之前，别的目标只能停在纸面上，所以它排在所有代码之前。"
+    },
+    {
+      "id": "sdk",
+      "title": "SDK：Hiou Rengo 在安卓上的那一份",
+      "scope": "stage",
+      "status": "open",
+      "parent": "identity",
+      "after": ["host-door"],
+      "verifiedBy": [],
+      "touches": [],
+      "notes": "与桌面的 Hiou Rengo 共用语言本体，换宿主口。真正的差别不在 API，而在「写好的东西怎么交到一台手机上」—— 构建、打包、安装与签名，这四步在桌面上是顺手的事，在安卓上是四道各有关卡的事。"
+    },
+    {
+      "id": "software-set",
+      "title": "默认软件组：随系统装上的那些",
+      "scope": "stage",
+      "status": "open",
+      "parent": "identity",
+      "after": ["host-door"],
+      "verifiedBy": [],
+      "touches": [],
+      "notes": "桌面那一套列在 Yunooka 的 README 里（Ichiwatashi、Nanodesu 与 Torikago、Volcano-Separator、Oak-Barrels、KID、ChuniHydra）。安卓这一套不该照抄：那几件里有的在手机上意义不变，有的整个变样 —— KID 的索引在手机上要面对另一种存储，而「终端」在一个本来没有终端的系统里要有另一种形态。哪几件跟过来、跟过来之后变成什么，是这一条要回答的。"
+    },
+    {
+      "id": "development-platform",
+      "title": "开发平台：在手机上写、在手机上跑",
+      "scope": "stage",
+      "status": "open",
+      "parent": "identity",
+      "after": ["sdk", "software-set"],
+      "verifiedBy": [],
+      "touches": [],
+      "notes": "桌面的开发平台是编辑器加命令行。手机没有命令行，也没有键盘 —— 所以这一条问的是「在一块触摸屏上，写一个程序是什么动作」，而不是把桌面那一套搬过来。它排在 SDK 与软件组之后：先要有东西可写、有东西可跑。"
+    },
+    {
+      "id": "reference-devices",
+      "title": "三台参考机：红米 Turbo 4、红魔 11 Air、红魔 9S Pro",
+      "scope": "stage",
+      "status": "done",
+      "parent": "identity",
+      "after": [],
+      "verifiedBy": [],
+      "touches": ["README.md"],
+      "notes": "记成 done，是因为「参考哪三台」这件事已经有答案；「在它们上面跑起来」还没有。三台都是 arm64、都在安卓上，而它们的系统不是同一套皮肤，所以是三份材料而不是一份。开发机是红米 Turbo 4（16 GB 内存、512 GB 存储）。"
+    }
+  ],
+  "edges": [
+    { "from": "identity", "to": "host-door", "kind": "parent" },
+    { "from": "identity", "to": "sdk", "kind": "parent" },
+    { "from": "identity", "to": "software-set", "kind": "parent" },
+    { "from": "identity", "to": "development-platform", "kind": "parent" },
+    { "from": "identity", "to": "reference-devices", "kind": "parent" },
+    { "from": "host-door", "to": "sdk", "kind": "after" },
+    { "from": "host-door", "to": "software-set", "kind": "after" },
+    { "from": "sdk", "to": "development-platform", "kind": "after" },
+    { "from": "software-set", "to": "development-platform", "kind": "after" }
+  ]
+}
