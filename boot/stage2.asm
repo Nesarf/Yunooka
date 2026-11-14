@@ -5287,8 +5287,8 @@ fill_poly:
 run_fill_poly_test:
     mov rdi, 96
     mov rsi, 56
-    mov rdx, 24
-    mov rcx, 24
+    mov rdx, 32
+    mov rcx, 32
     xor r8, r8
     call clear_rect
 
@@ -5315,6 +5315,24 @@ run_fill_poly_test:
     call read_pixel
     mov [fill_out + 1], al
 
+    ; 三角形：包围盒内、形状外的那一点必须是零。
+    ;
+    ; 方形是唯一一个「包围盒等于自己」的形状，所以只填方形的话，一个把顶点数组当包围盒
+    ; 涂的实现照样绿。三角形 (100,76)-(108,76)-(104,84) 的包围盒也是八乘八，而 y=82 那
+    ; 一行它只占 x 的 103 到 104 —— 于是 (100,82) 是包围盒之内、形状之外的一个点。
+    lea rdi, [fill_tri8]
+    mov rsi, 3
+    mov dl, 0x2F
+    call fill_poly
+    mov rdi, 104
+    mov rsi, 82
+    call read_pixel
+    mov [fill_tri_in], al
+    mov rdi, 100
+    mov rsi, 82
+    call read_pixel
+    mov [fill_tri_out], al
+
     mov rsi, line_fill_poly
     call puts64
     mov rax, [fill_sq_rows]
@@ -5328,6 +5346,14 @@ run_fill_poly_test:
     call puts64
     lea rdi, [fill_out]
     mov rcx, 2
+    call put_hex_bytes
+    mov rsi, line_fill_poly_tri
+    call puts64
+    lea rdi, [fill_tri_in]
+    mov rcx, 1
+    call put_hex_bytes
+    lea rdi, [fill_tri_out]
+    mov rcx, 1
     call put_hex_bytes
     call put_nl64
     ret
@@ -19626,6 +19652,8 @@ fill_pi:     dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
+fill_tri_in: db 0
+fill_tri_out: db 0
 fp_v:        dq 0
 fp_n:        dq 0
 fp_c:        dq 0
@@ -19663,6 +19691,12 @@ fill_sq:
     dd 108, 60
     dd 108, 68
     dd 100, 68
+; 三角形 (100,76)-(108,76)-(104,84)：包围盒与上面那个方形一样大，而形状只占一半。
+; y=82 那一行它占 x 的 103 到 104，于是 (100,82) 在包围盒里、在这个形状外面。
+fill_tri8:
+    dd 100, 76
+    dd 108, 76
+    dd 104, 84
 line_claim_ok: db "Yunooka: claim ok who=", 0
 line_claim_full: db "Yunooka: claim full ", 0
 line_claim_early: db "Yunooka: claim early full at ", 0
@@ -19686,6 +19720,7 @@ line_fill_sort_out: db " out=", 0
 line_fill_poly: db "Yunooka: fill poly rows=", 0
 line_fill_poly_in: db " in=", 0
 line_fill_poly_out: db " out=", 0
+line_fill_poly_tri: db " tri=", 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
