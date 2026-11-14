@@ -398,8 +398,17 @@ const 示例文件 = Buffer.from("Yunooka filesystem ok\n", "utf8");
 // 两段一起收是有原因的：只收八宽那一半时，格式里没有宽度字段，而基本平面五万七千个
 // 字形里四万九千七百七十七个是十六宽。平假名这一块把「十六宽」带进判据 —— 它不是
 // 为了好看，而是为了让「宽度是数据的一部分」这件事被真的用一次。
-const 字库文件 = 打包字形(解析字形(
-  fs.readFileSync(path.join(ROOT, "boot", "unifont-sample.hex"), "latin1")));
+// 字库源：默认用仓库里那份两段样本；给 --font <path> 就换一份。
+//
+// 为什么不把全量放进仓库：那是一份 3.7 MB 的文本、2 MB 的位图，而它是构建输入而不是
+// 源码 —— 入库之后每次 git 操作都要为它付账，而它可以用一条命令重新生成。
+// 默认值保证「clone 下来就能建」，参数保证「想测规模时换得掉」。
+const 字库源 = (() => {
+  const i = process.argv.indexOf("--font");
+  if (i >= 0 && i + 1 < process.argv.length) return process.argv[i + 1];
+  return path.join(ROOT, "boot", "unifont-sample.hex");
+})();
+const 字库文件 = 打包字形(解析字形(fs.readFileSync(字库源, "latin1")));
 const 子文件 = Buffer.from("Yunooka subdirectory ok\n", "utf8");
 const 深层文件 = Buffer.from("Yunooka three levels ok\n", "utf8");
 // 签名匹配的两个样本。EICAR 是一段公开的、专为测杀毒软件而造的字符串 —— 它不是恶意代码，
@@ -2115,8 +2124,10 @@ const 数据区清单 = [
   { 名: "sign.bin", 内容: 签名清单, 扇区: 1 },
   { 名: "auth.bin", 内容: 第三环签名, 扇区: 1 },
   { 名: "myon.hmtn", 内容: 回声字节, 扇区: 1 },
-  { 名: "font.hmft", 内容: 字库文件 }, // 96 字节，一个扇区
   ...外五件.map(([名, 内容]) => ({ 名, 内容, 扇区: 1 })),
+  // 字库放在最后，因为它是唯一一份「按块读」的文件：客人机不靠预读区，而是自己用
+  // ATA 一块一块读。放最后的好处是它长多大都不推别人的扇区号 —— 而它会长到十二兆。
+  { 名: "font.hmft", 内容: 字库文件 },
 ];
 let 游 = 数据起;
 for (const f of 数据区清单) {
@@ -2161,7 +2172,20 @@ for (const [名, 变量] of [["core.bin", 核心清单起], ["sign.bin", 签名�
   }
 }
 // 最后一份占用扇区号：由清单的终点算，而不是由链尾某个变量算。
-最后一份扇区 = 游 - 1;
+//
+// 但「按块读」的文件不算进来。字库不进预读区 —— 它由客人机用 ATA 一块一块读，
+// 所以「预读要盖住它」这件事对它没有意义，而全量十二兆也盖不住。把按块读的名字
+// 放成一张表而不是写一句 if：以后再有第二份大文件，加一个名字就够。
+const 按块读 = new Set(["font.hmft"]);
+最后一份扇区 = 0;
+{
+  let 巡 = 数据起;
+  for (const f of 数据区清单) {
+    const 扇 = f.扇区 ?? Math.max(1, Math.ceil(f.内容.length / 512));
+    if (!按块读.has(f.名)) 最后一份扇区 = 巡 + 扇 - 1;
+    巡 += 扇;
+  }
+}
 const 示例扇区数 = 游 - 数据起;
 
 const 超级块 = Buffer.alloc(512);

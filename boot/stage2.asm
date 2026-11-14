@@ -1229,10 +1229,13 @@ run_block_test:
 font_open:
     mov [font_sec], rdi
     mov qword [font_block_no], -1  ; 缓冲里什么都没读
-    mov rdi, 16384
+    ; alloc64 的大小在 rax 里，不在 rdi 里 —— 这一处错过一次：写成 rdi 的时候它按
+    ; 上一次的返回值分配，于是 16 KB 只拿到几十字节，写 28 个扇区的时候把后面的
+    ; 缓冲与变量全盖了。症状是「块表前几项对、后面全是别人的值」。
+    mov rax, 16384
     call alloc64
     mov [font_head], rax
-    mov rdi, 4096
+    mov rax, 4096
     call alloc64
     mov [font_block], rax
     mov rdi, [font_sec]
@@ -1332,9 +1335,20 @@ font_glyph_of:
     shl rax, 9
     add rsi, rax
     call ata_read
-    jc .none                       ; 读不到就当没找到，上层报 not found
+    jc .readfail                   ; 读不到 —— 与「没有这个字」分开报
     inc qword [font_read_i]
     jmp .read
+.readfail:
+    mov rsi, line_font_readfail
+    call puts64
+    mov rax, [font_cur_block]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, [font_cur_sec]
+    call put_num64
+    call put_nl64
+    jmp .none
 .read_done:
     mov rax, [font_cur_block]
     mov [font_block_no], rax
@@ -9439,7 +9453,7 @@ ata_fail:
 ; 两边给出同样的字节，才说明 ATA 那一路在这一刻是准的 —— 而「读出来了」本身
 ; 说明不了任何事，读错一个扇区也会读出一个结果。
 run_ata_multi_test:
-    mov rdi, 512
+    mov rax, 512
     call alloc64
     mov [ata_buf], rax
     xor r12, r12                   ; 第几个
@@ -19643,6 +19657,8 @@ line_font_magic: db "Yunooka: font magic ok len=", 0
 line_font_cp: db "Yunooka: font cp ", 0
 line_font_noglyph: db "Yunooka: font glyph not found", 13, 10, 0
 line_font_wide: db "Yunooka: font wide ", 0
+line_font_readfail: db "Yunooka: font block read failed blk=", 0
+line_font_dbg: db "Yunooka: font find blk=", 0
 line_font_draw: db "Yunooka: font draw ", 0
 line_font_wide_draw: db "Yunooka: font wide draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
