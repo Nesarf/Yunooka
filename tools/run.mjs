@@ -3083,7 +3083,13 @@ const 存活成 = (() => {
     // 等最晚的那一段。claim 的落盘在启动流程末尾，比 save 那一行晚好几秒 ——
     // 原先等 save，等待在它那里就结束，而 claim persisted 还没打出来，第二趟的串口里
     // 于是少了这一行，读起来像「没落盘」，实际只是没等到。
-    if (/Yunooka: claim (persisted|lost)/.test(又读到)) {
+    // 等最晚的那一段。启动流程的顺序是 persist → claim（签名、落盘、整表）→ save，
+    // 所以 save 那一行最晚。等它，前面那些行都已经在串口文件里了。
+    //
+    // 改这个条件改错过两次：等 claim persisted 时，「整表」那几行在它之后，抓不到；等
+    // claim table load 时，save survived 在它之后，于是「第二趟没见到那一份」。两次都
+    // 红得像落盘失败，实际只是等待结束得比那一段早。
+    if (/Yunooka: save (survived|out\.txt)/.test(又读到)) {
       // 见到 persist 那一行之后再等一会儿，让后面几行也写出来
       for (let j = 0; j < 6; j++) {
         睡(300);
@@ -3128,6 +3134,27 @@ const 声明存成 = 留机 || (/Yunooka: claim saved/.test(读到)
   && /Yunooka: claim persisted/.test(二趟)
   && !/Yunooka: claim lost/.test(读到)
   && !/Yunooka: claim lost/.test(二趟));
+// 整张表的落盘：写几条、读回几条。
+//
+// 第一趟 load 必须是零（60010 是全新扇区），然后 saved 2（两条都写进去了）；第二趟 load
+// 必须是 2。三个数一起才说清两件事：序列化把两条都写对了，而「区分两趟」真的按盘上内容
+// 做的 —— 只看 saved 2，一个「读完永远是 2」的实现也能过。
+//
+// 而这一格真正的教训在扇区号上：上一版两个测试共用 60001，于是整表版读到的第一个字是
+// 单人版写下的「主体 7」。隔离之后三个数一次就对了 —— 那一轮的排查方向（序列化、rax、
+// 寄存器）全错，错在「两个测试争一片盘」。
+const 表第一 = /Yunooka: claim table load (\d+)/.exec(读到);
+const 表存 = /Yunooka: claim table saved (-?\d+)/.exec(读到);
+const 表第二 = /Yunooka: claim table load (\d+)/.exec(二趟);
+const 声明表成 = 留机 || (表第一 !== null && 表第一[1] === "0"
+  && 表存 !== null && 表存[1] === "2"
+  && 表第二 !== null && 表第二[1] === "2"
+  && !/Yunooka: claim table failed/.test(读到)
+  && !/Yunooka: claim table failed/.test(二趟));
+console.log("声明表盘  " + (表第一 && 表存 ? "第一趟 load " + 表第一[1] + " saved " + 表存[1] : "(第一趟没跑到)")
+  + (表第二 ? "，第二趟 load " + 表第二[1] : "")
+  + (声明表成 ? "  —— 两条都写进去了，第二趟读回来也是两条：遍历与序列化都通了"
+    : "  —— 不对：应当是 0 / 2 / 2，且 claim table failed 不许出现"));
 console.log("声明落盘  " + (留机 ? "(留机模式，第二趟没跑)"
   : /Yunooka: claim saved/.test(读到) ? "第一趟写下了" : "(第一趟没写)")
   + (声明存成 ? "，第二趟读回来还是那五个字段：既定声明活过了重启"
@@ -3144,5 +3171,5 @@ console.log("第二趟的盘 " + (留机 ? "(留机模式，第二趟没跑)"
   : 一趟种子 && 二趟种子 ? "种子 " + 一趟种子[1] + " / " + 二趟种子[1] + " 字节" : "(没读到)")
   + (种子同 ? "  —— 两趟读到同一份 stage2，盘没有被写坏"
     : "  —— 不对：两趟读到的种子字节数不同，说明第二段在盘上被改过"));
-const 全成 = 成了 && 存活成 && 存存活成 && 种子同 && 声明存成;
+const 全成 = 成了 && 存活成 && 存存活成 && 种子同 && 声明存成 && 声明表成;
 process.exit(全成 ? 0 : 1);

@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 192
+stage2_sectors equ 193
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1038,6 +1038,8 @@ long_entry:
     call run_claim_sign_test
     ; 落盘：一条既定声明要活过重启 —— 两趟各出一行，缺一行都不算数。
     call run_claim_persist_test
+    ; 整张表：写几条、读回几条。扇区与上面那一条分开，隔离之后再谈遍历。
+    call run_claim_table_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4696,6 +4698,160 @@ claim_get:
     ret
 .no:
     xor eax, eax
+    ret
+
+; ---- 整张表：遍历、序列化、读回填表 ----
+;
+; 扇区 60010 起三格 —— 与单人版（60001）分开。隔离是这一版的第一件事：上一版两个测试
+; 共用同一片区域，而「读到别人的字节」与「序列化写错」在串口上长得一模一样；分开之后
+; 前者不再可能，剩下的只可能是后者。
+;
+; 布局：u32 条数 + 每条五个 u32。最多六十四条，4 + 64 * 20 = 1284 字节，三格够。
+
+; 出 rax = 写进去的条数，-1 = 写盘失败。
+claim_put_all:
+    lea rdi, [claim_disk]
+    mov rcx, 1536
+    xor al, al
+    rep stosb
+    xor r8, r8
+    mov qword [claim_n], 0
+.copy:
+    cmp r8, 64
+    jae .copied
+    mov r10, [claim_owner + r8 * 8]
+    test r10, r10
+    jz .skip
+    mov rax, [claim_n]
+    imul rax, rax, 20
+    lea rdi, [claim_disk + rax + 4]
+    mov [rdi], r10
+    mov r10, [claim_file + r8 * 8]
+    mov [rdi + 4], r10
+    mov r10, [claim_start + r8 * 8]
+    mov [rdi + 8], r10
+    mov r10, [claim_end + r8 * 8]
+    mov [rdi + 12], r10
+    mov r10, [claim_due + r8 * 8]
+    mov [rdi + 16], r10
+    inc qword [claim_n]
+.skip:
+    inc r8
+    jmp .copy
+.copied:
+    lea rdi, [claim_disk]
+    mov rax, [claim_n]
+    mov [rdi], rax
+    mov qword [claim_i], 0
+.wr:
+    mov rax, [claim_i]
+    cmp rax, 3
+    jae .done
+    mov rdi, 60010
+    add rdi, rax
+    lea rsi, [claim_disk]
+    mov rax, [claim_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_write
+    jc .fail
+    inc qword [claim_i]
+    jmp .wr
+.done:
+    mov rax, [claim_n]
+    ret
+.fail:
+    mov rax, -1
+    ret
+
+; 出 rax = 填了几条，-1 = 读失败或盘上那个数不像条数。
+claim_get_all:
+    call claim_clear_all
+    mov qword [claim_i], 0
+.rd:
+    mov rax, [claim_i]
+    cmp rax, 3
+    jae .read_done
+    mov rdi, 60010
+    add rdi, rax
+    lea rsi, [claim_disk]
+    mov rax, [claim_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .fail
+    inc qword [claim_i]
+    jmp .rd
+.read_done:
+    lea rsi, [claim_disk]
+    mov r9, [rsi]
+    cmp r9, 64
+    ja .fail
+    xor r8, r8
+.fill:
+    cmp r8, r9
+    jae .filled
+    mov rax, r8
+    imul rax, rax, 20
+    lea rdi, [claim_disk + rax + 4]
+    mov r10, [rdi]
+    mov [claim_owner + r8 * 8], r10
+    mov r10, [rdi + 4]
+    mov [claim_file + r8 * 8], r10
+    mov r10, [rdi + 8]
+    mov [claim_start + r8 * 8], r10
+    mov r10, [rdi + 12]
+    mov [claim_end + r8 * 8], r10
+    mov r10, [rdi + 16]
+    mov [claim_due + r8 * 8], r10
+    mov qword [claim_mode + r8 * 8], 1
+    inc r8
+    jmp .fill
+.filled:
+    mov rax, r9
+    ret
+.fail:
+    mov rax, -1
+    ret
+
+; 两趟：第一趟 load 应当是零（60010 是全新扇区），然后 saved 2；第二趟 load 2。
+; 三个数一起才说清两件事：两条都被写对了，而「区分两趟」真的按盘上内容做的。
+run_claim_table_test:
+    call claim_get_all
+    mov r13, rax
+    mov rsi, line_claim_tab_load
+    call puts64
+    mov rax, r13
+    call put_num64
+    call put_nl64
+    mov rax, r13
+    test rax, rax
+    js .fail
+    jz .first
+    ret
+.first:
+    mov qword [claim_tmp + 40], 0
+    mov rdi, 7
+    mov rsi, 1
+    mov rdx, 100
+    mov rcx, 200
+    call claim_add
+    mov rdi, 8
+    mov rsi, 1
+    mov rdx, 300
+    mov rcx, 400
+    call claim_add
+    call claim_put_all
+    mov r13, rax
+    mov rsi, line_claim_tab_saved
+    call puts64
+    mov rax, r13
+    call put_num64
+    call put_nl64
+    ret
+.fail:
+    mov rsi, line_claim_tab_fail
+    call puts64
     ret
 
 ; 两趟：第一趟写、第二趟读。区分两趟靠盘上第一个字段是不是 7 —— 全新盘上那个字是零，
@@ -18612,6 +18768,9 @@ font_want: dq 0
 ; callee-saved 寄存器，而「读到第几个扇区」这件事中间要活过三次调用。
 claim_i: dq 0
 claim_disk: times 1536 db 0
+; 写进去几条。它要活过三次 ata_write，所以不能留在寄存器里 —— 而它是这一格的两个诊断数
+; 之一（写了几条 / 读回几条），「没写」与「写错」靠它分开。
+claim_n: dq 0
 ; 这一趟 ata_read 读哪一块盘：0 是主盘，0x10 是从盘（信箱盘）。
 ;
 ; 它平时是 0 —— 文件系统那一整套读的都是主盘，而它们是这条通道的绝大多数调用者。
@@ -18917,6 +19076,9 @@ line_claim_signed_nomm: db "Yunooka: claim signed nomm", 13, 10, 0
 line_claim_saved: db "Yunooka: claim saved", 13, 10, 0
 line_claim_persisted: db "Yunooka: claim persisted", 13, 10, 0
 line_claim_lost: db "Yunooka: claim lost", 13, 10, 0
+line_claim_tab_load: db "Yunooka: claim table load ", 0
+line_claim_tab_saved: db "Yunooka: claim table saved ", 0
+line_claim_tab_fail: db "Yunooka: claim table failed", 13, 10, 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
