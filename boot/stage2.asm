@@ -1034,6 +1034,9 @@ long_entry:
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
     call run_block_test
+    ; 字库：按名字找到那一份、魔数对、第一个条目的码点读得出来。这一条把
+    ; 「字库」从盘上的一串字节变成一条能走完的链。
+    call run_font_test
     ; 未绑定被拒：同一个源 id，这次它登记了却没有主人 —— 拒绝的理由换一格。
     call run_event_unbound_test
     ; 工程失活：同一个工程的四条判决 —— 没名字、失活、被信任、接受。
@@ -1204,6 +1207,62 @@ run_block_test:
     mov rsi, rax
     call puts64
     call put_nl64
+    ret
+
+; 字库：按名字找到、魔数对、结构读得懂。
+;
+; 这一格与前面那些「从盘上读一份东西」的测试形状不同：它读的是格式，不是内容。
+; 三条读数各有各的位置 —— 第一条证明名字查得到（扇区与字节数来自目录条目），第二条
+; 证明那个扇区里装的真是字库（八字节魔数），第三条证明结构的头读对了（第一个条目的
+; 码点）。一条错了前一条照样成立，所以三条分开报，红的成分一眼看得出来。
+;
+; 码点 0x41 不是写在这一侧的常量：它只存在于盘上那份字节里，所以「读到了 0x41」等于
+; 「偏移算对了」。偏移 16 落在「八字节魔数 + u32 版本 + u32 条目数」之后的第一格，
+; 而这个布局写在 tools/hexfont.mjs 开头，两处必须一致 —— 改格式要同时改这里。
+run_font_test:
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    ; fs_open_path 交回 r15 = 扇区、rbx = 字节数，地址已经算在 last_addr。
+    ; 后面两个打印函数都会毁 rax，所以这两个数先收进别的寄存器。
+    mov r14, r15
+    mov r12, rbx
+    mov rsi, line_font_sec
+    call puts64
+    mov rax, r14
+    call put_num64
+    mov rsi, line_font_len
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
+
+    mov r13, [last_addr]
+    mov rdi, r13
+    lea rsi, [font_magic]
+    mov rcx, 8
+    call bytes_eq
+    jc .bad
+    mov rsi, line_font_magic
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
+
+    mov rsi, line_font_cp
+    call puts64
+    mov eax, [r13 + 16]
+    call put_hex64
+    call put_nl64
+    ret
+.bad:
+    mov rsi, line_font_bad
+    call puts64
+    ret
+.miss:
+    mov rsi, line_font_miss
+    call puts64
     ret
 
 ; 读一个 CMOS 寄存器：al 是索引，回来 al 是那个字节。
@@ -19056,6 +19115,19 @@ font_H:     db 0x81, 0x81, 0x81, 0x81, 0xFF, 0x81, 0x81, 0x81
 ;
 ; 位图与字母同一种：八行、每行一位宽。四条线在版面上本来就是「分隔」的意思，所以它们画
 ; 出来是一条或两条竖线 —— 与盘符在路径里的位置是同一件事，这也是为什么它们值得进字表。
+; 字库那三条读数用的字符串与它的路径。放在这一族里是因为它们说的是同一件事 ——
+; 字形从哪来：字表是内嵌的，而字库在盘上。
+;
+; 路径写成 UTF-16 码元，与 fs_open_path 的约定一致（盘符、冒号、斜杠、名字）。
+fs_font_path: dw 0x03B1, 0x003A, 0x002F, 0x0066, 0x006F, 0x006E, 0x0074, 0x002E, 0x0068, 0x006D, 0x0066, 0x0074, 0
+line_font_sec: db "Yunooka: font sec=", 0
+line_font_len: db " len=", 0
+line_font_magic: db "Yunooka: font magic ok len=", 0
+line_font_cp: db "Yunooka: font cp ", 0
+line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
+line_font_miss: db "Yunooka: font not found", 13, 10, 0
+; 八字节，不带结尾零：比较用的是固定长度（bytes_eq 吃的是 rcx）。
+font_magic: db "YUNOFONT"
 font_marks:
     db 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10   ; U+1D100 单小节线
     db 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44   ; U+1D101 双小节线
