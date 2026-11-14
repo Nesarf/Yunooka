@@ -391,14 +391,15 @@ const 示例文件 = Buffer.from("Yunooka filesystem ok\n", "utf8");
 // 字库：从 .hex 源打包，用的是 tools/hexfont.mjs 里同一个打包函数 ——
 // 工具与构建共用一份实现，所以「工具造出来的样本」与「盘上那一份」不会分家。
 //
-// 源是 GNU Unifont 18.0.01 的基本拉丁那一段（U+0020 到 U+007E，95 个字形），
-// 授权是 GPLv2 加字体例外（允许嵌入）；来源、版本与选取理由记在 design/GLYPH.txt。
+// 源是 GNU Unifont 18.0.01 的两段：基本拉丁（U+0020 到 U+007E，95 个字形，八宽）
+// 与平假名（U+3040 到 U+309F，96 个，十六宽）。授权是 GPLv2 加字体例外（允许嵌入），
+// 来源、版本与选取理由记在 design/GLYPH.txt。
 //
-// 为什么只收这 95 个：一是「一个区块走通端到端」本来就这么大；二是它们恰好都是
-// 8 宽 × 16 高（32 个十六进制字符），而基本平面其余四万多个是 16 宽（64 个字符）——
-// 宽度不在当前条目布局里，所以这一版只收 8 宽的。16 宽要另想办法，记在 GLYPH.txt。
+// 两段一起收是有原因的：只收八宽那一半时，格式里没有宽度字段，而基本平面五万七千个
+// 字形里四万九千七百七十七个是十六宽。平假名这一块把「十六宽」带进判据 —— 它不是
+// 为了好看，而是为了让「宽度是数据的一部分」这件事被真的用一次。
 const 字库文件 = 打包字形(解析字形(
-  fs.readFileSync(path.join(ROOT, "boot", "unifont-basic.hex"), "latin1")));
+  fs.readFileSync(path.join(ROOT, "boot", "unifont-sample.hex"), "latin1")));
 const 子文件 = Buffer.from("Yunooka subdirectory ok\n", "utf8");
 const 深层文件 = Buffer.from("Yunooka three levels ok\n", "utf8");
 // 签名匹配的两个样本。EICAR 是一段公开的、专为测杀毒软件而造的字符串 —— 它不是恶意代码，

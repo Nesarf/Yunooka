@@ -4,17 +4,27 @@
 // 文本格式便于人读与比较；盘上那份要能被一个九万字节的第二段按偏移读出来。中间这一步
 // 不写下来，每一次「这个字怎么是空的」都要回到几十兆的文本里翻。
 //
-// 盘上格式：
+// 盘上格式（版本二）：
 //
 //   0   魔数 YUNOFONT（八字节）
-//   8   u32 版本
+//   8   u32 版本（= 2）
 //   12  u32 条目数
-//   16  条目：每 20 字节 —— u32 码点，然后十六字节位图
+//   16  条目：u32 码点 + u8 宽（像素）+ 位图
 //
-// 那十六字节是「十六行、每行一字节」—— 八像素宽、十六像素高。这一条从前写的是
-// 「八行、每行两字节」：同一个大小换一种切法，读起来也自洽，而画出来的字完全不同。
-// 接 Unifont 时以它的为准 —— 它的 .hex 每行三十二个十六进制字符就是十六行、每行一字节。
-// 基本平面另外四万多个字形是十六宽（每行两字节），那要另定布局，这一版不收。
+// 位图长度不是常数：高度固定十六行，每行「宽 / 8」个字节，所以
+//   八宽   每行一字节  十六字节
+//   十六宽 每行两字节  三十二字节
+//   二十四宽 每行三字节 四十八字节
+//   三十二宽 每行四字节 六十四字节
+// 条目于是是 5 + 宽 * 2 个字节（八宽二十一、十六宽三十七）。
+//
+// 版本一没有宽度字段，每条固定二十字节，只装得下八宽。基本平面五万七千个字形里
+// 四万九千七百七十七个是十六宽 —— 那一版等于把绝大多数挡在外面。加一个宽度字节
+// 只多五个字节的头，换来四种宽度都能装。
+//
+// 代价是条目不再定长，所以查找只能线性走（这一段的上位读法是 font_glyph_of）。
+// 九十五个条目时那是几十次比较，等字库涨到几万条时再谈二分 —— 那时它会是一个
+// 独立的问题，而不是混在这一层里的一行优化。
 //
 // 没有按码点排序的要求，但写出来的顺序照 .hex 的读入顺序 —— 排序是查找层的事，不是
 // 存储层的事。
@@ -34,10 +44,15 @@ export function 解析(text) {
       throw new Error("码点不合法：" + s);
     }
     const 位 = s.slice(冒 + 1).replace(/\s+/g, "");
-    if (位.length !== 32) {
-      throw new Error("位图应当是十六字节（三十二个十六进制字符），这一行是 " + 位.length / 2 + " 字节：" + s);
+    // 一个 hex 字符是半个字节，而每个字形是十六行 —— 所以「字符数 / 32」就是每行
+    // 的字节数，也就是宽度除以八。三十二个字符是八宽，六十四个是十六宽。
+    if (位.length === 0 || 位.length % 32 !== 0) {
+      throw new Error("位图长度应当是三十二的倍数（一档八像素宽），这一行是 "
+        + 位.length + " 个字符：" + s);
     }
-    条.push([码点, Buffer.from(位, "hex")]);
+    const 每行字节 = 位.length / 32;
+    if (每行字节 > 4) throw new Error("宽度超过三十二像素：" + s);
+    条.push([码点, Buffer.from(位, "hex"), 每行字节 * 8]);
   }
   return 条;
 }
@@ -45,14 +60,16 @@ export function 解析(text) {
 export function 打包(条) {
   const 头 = Buffer.alloc(16);
   头.write("YUNOFONT", 0, "ascii");
-  头.writeUInt16LE(1, 8);
+  头.writeUInt16LE(2, 8);           // 版本二：条目带宽度，长度因此可变
   头.writeUInt32LE(条.length, 12);
-  const 体 = Buffer.alloc(条.length * 20);
-  条.forEach(([码点, 图], i) => {
-    体.writeUInt32LE(码点, i * 20);
-    图.copy(体, i * 20 + 4);
+  const 块 = 条.map(([码点, 图, 宽]) => {
+    const b = Buffer.alloc(5 + 图.length);
+    b.writeUInt32LE(码点, 0);
+    b.writeUInt8(宽, 4);
+    图.copy(b, 5);
+    return b;
   });
-  return Buffer.concat([头, 体]);
+  return Buffer.concat([头, ...块]);
 }
 
 export function 解包(包) {
@@ -60,11 +77,19 @@ export function 解包(包) {
     throw new Error("不是字库：魔数不对");
   }
   const 版本 = 包.readUInt16LE(8);
+  if (版本 !== 2) throw new Error("字库版本不是二：" + 版本);
   const 数 = 包.readUInt32LE(12);
-  if (包.length < 16 + 数 * 20) throw new Error("字库被截断：条目数 " + 数 + "，实际字节 " + 包.length);
   const 条 = [];
+  let 游 = 16;
   for (let i = 0; i < 数; i++) {
-    条.push([包.readUInt32LE(16 + i * 20), 包.subarray(20 + i * 20, 36 + i * 20)]);
+    if (游 + 5 > 包.length) throw new Error("字库被截断：第 " + i + " 条的码点都读不到");
+    const 码点 = 包.readUInt32LE(游);
+    const 宽 = 包.readUInt8(游 + 4);
+    if (宽 === 0 || 宽 % 8 !== 0 || 宽 > 32) throw new Error("第 " + i + " 条的宽度不合法：" + 宽);
+    const 字节 = (宽 / 8) * 16;
+    if (游 + 5 + 字节 > 包.length) throw new Error("字库被截断：第 " + i + " 条的位图读不全");
+    条.push([码点, 包.subarray(游 + 5, 游 + 5 + 字节), 宽]);
+    游 += 5 + 字节;
   }
   return { 版本, 条 };
 }
@@ -77,24 +102,32 @@ if (process.argv[1] && process.argv[1].endsWith("hexfont.mjs")) {
   const 样本 = [
     "0041:0008 0808 0808 FFFF 0808 0808 0808 0808",
     "0042:0000 7E81 8181 81FF 8181 8181 8181 0000",
+    "3042:0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
   ].join("\n");
   const 条 = 解析(样本);
-  if (条.length !== 2) throw new Error("解析出 " + 条.length + " 条，应当是两条");
+  if (条.length !== 3) throw new Error("解析出 " + 条.length + " 条，应当是三条");
+  if (条[0][2] !== 8) throw new Error("八宽那条被读成了 " + 条[0][2] + " 像素");
+  if (条[2][2] !== 16) throw new Error("十六宽那条被读成了 " + 条[2][2] + " 像素");
   const 包 = 打包(条);
   const 回 = 解包(包);
-  if (回.版本 !== 1) throw new Error("版本读回来是 " + 回.版本);
-  if (回.条.length !== 2) throw new Error("解包出 " + 回.条.length + " 条");
-  for (let i = 0; i < 2; i++) {
+  if (回.版本 !== 2) throw new Error("版本读回来是 " + 回.版本);
+  if (回.条.length !== 3) throw new Error("解包出 " + 回.条.length + " 条");
+  for (let i = 0; i < 3; i++) {
     if (回.条[i][0] !== 条[i][0]) throw new Error("第 " + i + " 条码点不同");
+    if (回.条[i][2] !== 条[i][2]) throw new Error("第 " + i + " 条宽度不同");
     if (!回.条[i][1].equals(条[i][1])) throw new Error("第 " + i + " 条位图不同");
   }
-  // 反向：一个被改掉一个字节的包必须认得出来。
+  // 反向：把第一条位图的第一个字节改掉，必须认得出来。
+  //
+  // 偏移是 21 而不是 20：条目头现在是「四字节码点 + 一字节宽」，位图从第五个字节起。
+  // 改 20 会改到宽度字节，而那会让解包直接报「宽度不合法」—— 那验的是校验，不是比较，
+  // 而这一条要的是「比较能看出差异」。
   const 坏 = Buffer.from(包);
-  坏[20] ^= 0xFF;
+  坏[21] ^= 0xFF;
   const 坏回 = 解包(坏);
   if (坏回.条[0][1].equals(条[0][1])) throw new Error("改了一个字节却仍与原文相同 —— 比较是空的");
-  console.log("通过  两条字形走完解析、打包、解包，位图逐字节相同（" + 包.length + " 字节）");
-  console.log("通过  改掉一个字节之后比较能看出来 —— 否则上面那条什么也没验");
+  console.log("通过  三条字形（两条八宽、一条十六宽）走完解析、打包、解包，宽度与位图都对（" + 包.length + " 字节）");
+  console.log("通过  改掉位图的一个字节之后比较能看出来 —— 否则上面那条什么也没验");
 }
 
 // 从一份 .hex 生成盘上格式：node tools/hexfont.mjs <输出> <输入.hex>

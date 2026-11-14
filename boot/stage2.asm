@@ -225,7 +225,7 @@ stage2:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 44       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 51       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1212,35 +1212,41 @@ run_block_test:
     ret
 
 ; 按码点取字形位图的地址。rdi = 码点，rsi = 字库基址。
-; 出 rax = 那十六字节位图的地址，0 = 没找到。
+; 出 rax = 位图地址，0 = 没找到。
 ;
-; 为什么要有它：条目在文件里是按码点顺序摆的，而「第 N 条是什么」不该由调用者算 ——
-; 那个算法要同时知道第一条的码点与每条的大小，这两件事一改它就得跟着改，而它散在
-; 调用点里就没人管。索引层自己回答「这个码点在哪」，存储层只管摆。
+; 条目是变长的（版本二）：四字节码点 + 一字节宽 + 位图，而位图长度是「宽 / 8 × 16」，
+; 也就是「宽 × 2」个字节。所以走到下一条要加「5 + 宽 × 2」——
+;   八宽   5 + 16 = 21
+;   十六宽 5 + 32 = 37
+; 这一条是版本二带来的唯一实质变化：版本一的条目定长二十，跳过它只要加常数。
 ;
-; 线性扫：九十五个条目，一次二十字节的比较，比「先猜再对」便宜，也比「要求排好序
-; 再二分」少一个约定。等字库涨到几万条时再谈二分，那时它会是一个独立的问题。
+; 线性扫：九十五个条目时那是几十次比较，比「先猜再对」便宜，也比「要求排好序再二分」
+; 少一个约定。等字库涨到几万条时二分会是独立的一格，而不是混在这里的一行优化。
 font_glyph_of:
     push rbx
     push rdx
+    push r12
     mov ebx, [rsi + 12]            ; 条目数
-    xor edx, edx                   ; 从第一条起
+    xor edx, edx                   ; 从第一条起（相对偏移 16）
 .scan:
     test ebx, ebx
     jz .none
     mov eax, [rsi + rdx + 16]      ; 这一条的码点
     cmp rax, rdi
     je .hit
-    add rdx, 20
+    movzx r12d, byte [rsi + rdx + 20]   ; 这一条的宽
+    lea rdx, [rdx + r12 * 2 + 5]        ; 跳过「五字节头 + 位图」
     dec ebx
     jmp .scan
 .hit:
-    lea rax, [rsi + rdx + 20]      ; 越过码点那四字节，就是位图
+    lea rax, [rsi + rdx + 21]      ; 越过五字节头就是位图
+    pop r12
     pop rdx
     pop rbx
     ret
 .none:
     xor eax, eax
+    pop r12
     pop rdx
     pop rbx
     ret
@@ -1296,7 +1302,27 @@ run_font_test:
     mov r15, rax                   ; 位图地址先收好：puts64 会毁 rax
     mov rsi, line_font_cp
     call puts64
-    mov eax, [r15 - 4]             ; 位图前面那四字节就是它的码点
+    mov eax, [r15 - 5]             ; 位图前面那五字节头里，头四字节是码点
+    call put_hex64
+    call put_nl64
+
+    ; 四、一个十六宽的字形。宽度是数据的一部分，而这一行证明它被读到了 ——
+    ;     平假名的「あ」在 U+3042，Unifont 给它十六宽。如果实现把宽度当常数八，
+    ;     那么它跳条目的步长就错（八宽二十一、十六宽三十七），于是要么读不到、
+    ;     要么读到一个别人的字形。所以这一格验的是步长，不只是宽度那一字节。
+    mov rdi, 0x3042
+    mov rsi, r13
+    call font_glyph_of
+    test rax, rax
+    jz .noglyph
+    mov r15, rax
+    mov rsi, line_font_wide
+    call puts64
+    mov eax, [r15 - 5]             ; 位图地址往回五字节：头四字节是码点
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    movzx eax, byte [r15 - 1]      ; 再往回一字节是宽度
     call put_hex64
     call put_nl64
     ret
@@ -19285,6 +19311,7 @@ line_font_len: db " len=", 0
 line_font_magic: db "Yunooka: font magic ok len=", 0
 line_font_cp: db "Yunooka: font cp ", 0
 line_font_noglyph: db "Yunooka: font glyph not found", 13, 10, 0
+line_font_wide: db "Yunooka: font wide ", 0
 line_font_draw: db "Yunooka: font draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
 line_font_miss: db "Yunooka: font not found", 13, 10, 0
