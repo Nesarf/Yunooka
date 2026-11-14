@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 181
+stage2_sectors equ 187
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1032,6 +1032,8 @@ long_entry:
     call run_claim_test
     ; 到期：同一条声明，截止之前挡人，过了截止不挡。
     call run_claim_due_test
+    ; 表满：六十四条全占掉，第六十五条被拒。上限这件事只有在装满时才看得见。
+    call run_claim_full_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4315,7 +4317,7 @@ claim_check:
     ; 回来 rax = 与之相交的独占声明的所有者（0 表示没有）
     xor r8, r8
 .scan:
-    cmp r8, 4
+    cmp r8, 64
     jae .none
     mov r9, [claim_owner + r8 * 8]
     test r9, r9
@@ -4357,7 +4359,7 @@ claim_check:
 claim_add:
     xor r8, r8
 .find:
-    cmp r8, 4
+    cmp r8, 64
     jae .full
     mov r9, [claim_owner + r8 * 8]
     test r9, r9
@@ -4383,7 +4385,7 @@ claim_release:
     xor r8, r8
     xor r9, r9
 .scan:
-    cmp r8, 4
+    cmp r8, 64
     jae .done
     mov r10, [claim_owner + r8 * 8]
     cmp r10, rdi
@@ -4449,10 +4451,7 @@ claim_print_head:
 ; 五步：挡住的重叠、放行的不重叠、以及释放之后那条路打开。
 run_claim_test:
     mov qword [claim_tmp + 40], 0  ; 永不过期：这一格测区间，不测时间
-    mov qword [claim_owner + 0 * 8], 0
-    mov qword [claim_owner + 8], 0
-    mov qword [claim_owner + 16], 0
-    mov qword [claim_owner + 24], 0
+    call claim_clear_all
 
     ; 一、主体 2 声明文件 1 的 [0,8)
     mov rdi, 2
@@ -4492,6 +4491,72 @@ run_claim_test:
     call claim_try
     ret
 
+; 把整张表清空。表是六十四条，而两处测试原先各自手写四行清前四条 —— 表变大之后
+; 那四行只清得掉十六分之一，剩下的条目会从上一格漏到下一格，而漏过来的那一条
+; 会以「别人占着这段」的形式出现在拒绝里，看起来像判据错了。
+claim_clear_all:
+    xor r8, r8
+.loop:
+    cmp r8, 64
+    jae .done
+    mov qword [claim_owner + r8 * 8], 0
+    inc r8
+    jmp .loop
+.done:
+    ret
+
+; 表满：六十四条全占掉，第六十五条应当被拒。
+;
+; 为什么这一条要紧：一条「永远装得下」的表与一条「有上限」的表在代码上没有区别 ——
+; 差别只在装满的那一刻会不会拒绝。而装满唯一有意义的证据是两个数一起：前六十四条
+; 真的都进去了，第六十五条真的被拒了。只报其中一个，另外一半就没人验。
+;
+; 区间彼此不重叠（文件 1，第 i 条占 [i*16, i*16+8)），所以「满了」是表的上限造成的，
+; 不是冲突判定造成的 —— 这两件事分不开的话，这一条会用一个错误的理由通过。
+run_claim_full_test:
+    call claim_clear_all
+    mov qword [claim_tmp + 40], 0  ; 永不过期
+    xor r12, r12
+.fill:
+    cmp r12, 64
+    jae .full_try
+    mov rdi, r12
+    add rdi, 100                   ; 主体号 100 到 163，避开别的测试用的 2 与 3
+    mov rsi, 1
+    mov rdx, r12
+    shl rdx, 4
+    mov rcx, rdx
+    add rcx, 8
+    call claim_add
+    test rax, rax
+    jz .early                      ; 没到六十四就满了：上限比声明的少
+    inc r12
+    jmp .fill
+.full_try:
+    mov rdi, 999
+    mov rsi, 1
+    xor rdx, rdx
+    mov rcx, 8
+    call claim_add
+    mov r13, rax                   ; 0 表示被拒；后面 put_num64 会毁 rax
+    mov rsi, line_claim_full
+    call puts64
+    mov rax, r12
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, r13
+    call put_num64
+    call put_nl64
+    ret
+.early:
+    mov rsi, line_claim_early
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
+    ret
+
 ; 到期：一条声明在截止之前挡人，过了截止就不挡。
 ;
 ; 这一条测的是那个殿里唯一还没验过的一件事 —— 临时分区的寿命。前一条测区间，而区间与寿命
@@ -4500,10 +4565,7 @@ run_claim_test:
 ; 不等真实时间：第三段把截止设成「一秒之前」，等价于「已经到期」。等三秒钟也能测，但那会
 ; 把这一格的总时长推上去，而它要证明的事与「等」无关。
 run_claim_due_test:
-    mov qword [claim_owner + 0 * 8], 0
-    mov qword [claim_owner + 8], 0
-    mov qword [claim_owner + 16], 0
-    mov qword [claim_owner + 24], 0
+    call claim_clear_all
 
     ; 一、A 占住 [0,8)，截止在一小时之后
     call rtc_seconds
@@ -18652,21 +18714,23 @@ line_key: db "Yunooka: key ", 0
 line_key_none: db "Yunooka: no key", 13, 10, 0
 line_key_ready: db "Yunooka: key ready", 13, 10, 0
 ; 声明表：四条够用。owner 为 0 是空位，其余四列跟着它走 —— 与源登记表同一种做法。
-claim_owner: times 4 dq 0
-claim_file:  times 4 dq 0
-claim_start: times 4 dq 0
-claim_end:   times 4 dq 0
-claim_mode:  times 4 dq 0
+claim_owner: times 64 dq 0
+claim_file: times 64 dq 0
+claim_start: times 64 dq 0
+claim_end: times 64 dq 0
+claim_mode: times 64 dq 0
 ; 截止：绝对秒数，0 表示永不过期。既定的声明是 0，临时的有一个短的 —— 两者只差这一格。
 ; 过期不需要有人去删：查表的时候顺手跳过就行。跳过比删除便宜，而且不会漏掉「一方崩掉
 ; 之后留在表里的那一条」—— 那种条目恰恰需要靠时间自己失效。
-claim_due:   times 4 dq 0
+claim_due: times 64 dq 0
 ; 打印时把四个数先落到这里：put_num64 会把寄存器打散，而一段话要连着打四个数。
 ; 六个而不是五个：截止用 +40 那一格，而五个 dq 只有四十个字节 —— 写到 +40 就是越界，
 ; 它后面紧跟着的是 line_claim_ok 那几个字符串，于是「claim ok」那几行凭空消失了。
 ; 越界写不会报错，它只会让某处的字符串悄悄变形。
 claim_tmp:   times 8 dq 0
 line_claim_ok: db "Yunooka: claim ok who=", 0
+line_claim_full: db "Yunooka: claim full ", 0
+line_claim_early: db "Yunooka: claim early full at ", 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
