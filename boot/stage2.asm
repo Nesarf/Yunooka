@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 196
+stage2_sectors equ 199
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1046,6 +1046,8 @@ long_entry:
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
     call run_fill_sort_test
+    ; 第三段：8x8 的方形填满 —— 两个角在里、两条边界外。
+    call run_fill_poly_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -5154,6 +5156,180 @@ print_four:
     call puts64
     jmp .loop
 .done:
+    ret
+
+; 双精度进，不小于它的最小整数出。截断之后有小数就加一 —— 截断对正数是朝下、对负数是
+; 朝上，而 ceil 只在正数那一侧需要补那一。求交给的 x 落在中间时会带小数，而像素没有小数。
+ceil_to_int:
+    cvttsd2si rax, xmm0
+    cvtsi2sd xmm1, rax
+    ucomisd xmm0, xmm1
+    jbe .done
+    inc rax
+.done:
+    ret
+
+; 扫描线填充：把多边形内部涂成一个颜色。
+;
+; 入参 rdi = 顶点数组（每点八字节：低 32 位 x、高 32 位 y），rsi = 顶点数，dl = 颜色。
+; 返回 rax = 涂过的行数 —— 判据拿它说话，也让人一眼看见这一格填了几行。
+;
+; 奇偶规则，两段已有例程接起来用：每行先 fill_hits 求交、再 fill_sort 排序，然后成对
+; 涂 [ceil(左), ceil(右))。行与列都是半开：y 取 [ymin, ymax)，x 取左闭右开，于是一个
+; 像素宽的竖条不涂任何东西，而左边界在里、右边界在外。
+;
+; 两个上限：交点三十二（fill_hits 的缓冲）、顶点十六。超出的部分不涂 —— 与 fill_hits
+; 同一条规则，宁可少画一个也不要画出一片看不出原因的错。屏幕外的部分裁掉：越界写会改到
+; 帧缓冲以外，那不是「画错了」，而是「改坏了」。
+fill_poly:
+    mov [fp_v], rdi
+    mov [fp_n], rsi
+    mov [fp_c], dl
+    mov qword [fp_rows], 0
+    ; 一、y 的范围
+    mov qword [fp_ymin], 0x7FFFFFFF
+    mov qword [fp_ymax], 0x80000000
+    mov qword [fp_i], 0
+.fp_range:
+    mov rax, [fp_i]
+    cmp rax, [fp_n]
+    jae .fp_range_done
+    mov rbx, [fp_v]
+    movsxd rcx, dword [rbx + rax * 8 + 4]
+    cmp rcx, [fp_ymin]
+    jge .fp_r_hi
+    mov [fp_ymin], rcx
+.fp_r_hi:
+    cmp rcx, [fp_ymax]
+    jle .fp_r_next
+    mov [fp_ymax], rcx
+.fp_r_next:
+    inc qword [fp_i]
+    jmp .fp_range
+.fp_range_done:
+    ; 二、逐行求交、排序、成对涂
+    mov rax, [fp_ymin]
+    mov [fp_y], rax
+.fp_row:
+    mov rax, [fp_y]
+    cmp rax, [fp_ymax]
+    jge .fp_done
+    cmp rax, 0
+    jl .fp_row_next
+    cmp rax, 200
+    jge .fp_row_next
+    mov rdi, [fp_v]
+    mov rsi, [fp_n]
+    mov rdx, [fp_y]
+    lea rcx, [fill_hits_out]
+    mov r8, 32
+    call fill_hits
+    mov [fp_nh], rax
+    lea rdi, [fill_hits_out]
+    mov rsi, rax
+    call fill_sort
+    mov qword [fp_k], 0
+.fp_pair:
+    mov rax, [fp_k]
+    inc rax
+    cmp rax, [fp_nh]
+    jae .fp_row_counted
+    mov rbx, [fp_k]
+    movsd xmm0, [fill_hits_out + rbx * 8]
+    call ceil_to_int
+    mov [fp_xa], rax
+    mov rbx, [fp_k]
+    inc rbx
+    movsd xmm0, [fill_hits_out + rbx * 8]
+    call ceil_to_int
+    mov [fp_xb], rax
+    cmp qword [fp_xa], 0
+    jge .fp_xa_ok
+    mov qword [fp_xa], 0
+.fp_xa_ok:
+    cmp qword [fp_xb], 320
+    jle .fp_xb_ok
+    mov qword [fp_xb], 320
+.fp_xb_ok:
+.fp_fill:
+    mov rax, [fp_xa]
+    cmp rax, [fp_xb]
+    jge .fp_pair_next
+    mov rbx, [fp_y]
+    imul rbx, rbx, 320
+    add rbx, rax
+    add rbx, 0xA0000
+    mov dl, [fp_c]
+    mov [rbx], dl
+    inc qword [fp_xa]
+    jmp .fp_fill
+.fp_pair_next:
+    add qword [fp_k], 2
+    jmp .fp_pair
+.fp_row_counted:
+    inc qword [fp_rows]
+.fp_row_next:
+    inc qword [fp_y]
+    jmp .fp_row
+.fp_done:
+    mov rax, [fp_rows]
+    ret
+
+; 判据：8x8 的方形填满 —— 两个角在里、两条边界外，行数也报出来。
+;
+; 方形 (100,60)-(108,60)-(108,68)-(100,68)，填 0x2F。半开：x 取 [100,108)、y 取
+; [60,68)，所以第三点 (108,64) 在右边之外、第四点 (100,68) 在下边之外。这两点各管一条
+; 轴的半开规则：把右边界也算进去的实现在第三点变亮，把下边界算进去的在第四点变亮 ——
+; 两点都亮的话，它画出来的是 9x9 而不是 8x8。
+;
+; 先在 24x24 上擦一遍再填：屏幕上留着前面的测试画过的东西，「暗」只有在先擦干净之后
+; 才说明问题。
+run_fill_poly_test:
+    mov rdi, 96
+    mov rsi, 56
+    mov rdx, 24
+    mov rcx, 24
+    xor r8, r8
+    call clear_rect
+
+    lea rdi, [fill_sq]
+    mov rsi, 4
+    mov dl, 0x2F
+    call fill_poly
+    mov [fill_sq_rows], rax
+
+    mov rdi, 100
+    mov rsi, 60
+    call read_pixel
+    mov [fill_in], al
+    mov rdi, 107
+    mov rsi, 67
+    call read_pixel
+    mov [fill_in + 1], al
+    mov rdi, 108
+    mov rsi, 64
+    call read_pixel
+    mov [fill_out], al
+    mov rdi, 100
+    mov rsi, 68
+    call read_pixel
+    mov [fill_out + 1], al
+
+    mov rsi, line_fill_poly
+    call puts64
+    mov rax, [fill_sq_rows]
+    call put_num64
+    mov rsi, line_fill_poly_in
+    call puts64
+    lea rdi, [fill_in]
+    mov rcx, 2
+    call put_hex_bytes
+    mov rsi, line_fill_poly_out
+    call puts64
+    lea rdi, [fill_out]
+    mov rcx, 2
+    call put_hex_bytes
+    call put_nl64
     ret
 
 ; 判据：锯齿形五边形的一条扫描线给出四个交点，而边序把它们排成严格逆序。
@@ -15692,6 +15868,41 @@ clear_block:
     pop rax
     ret
 
+; 把一块矩形抹成某个颜色：rdi = x，rsi = y，rdx = 宽，rcx = 高，r8b = 颜色。
+;
+; 与 clear_block 分开而不是给它加参数：clear_block 的两个调用者要的是「八乘八那一格」，
+; 而这里要的是「把判据要用的地方擦干净」，尺寸随判据走。合起来会得到一个两个调用者都
+; 要多传三个参数的函数，而它们的意图相差很远。
+clear_rect:
+    mov [cr_x], rdi
+    mov [cr_y], rsi
+    mov [cr_w], rdx
+    mov [cr_h], rcx
+    mov [cr_c], r8b
+    xor r9, r9                     ; 行
+.cr_row:
+    cmp r9, [cr_h]
+    jae .cr_done
+    xor r10, r10                   ; 列
+.cr_col:
+    cmp r10, [cr_w]
+    jae .cr_next
+    mov rax, r9
+    add rax, [cr_y]
+    imul rax, rax, 320
+    add rax, [cr_x]
+    add rax, r10
+    add rax, 0xA0000
+    mov dl, [cr_c]
+    mov [rax], dl
+    inc r10
+    jmp .cr_col
+.cr_next:
+    inc r9
+    jmp .cr_row
+.cr_done:
+    ret
+
 ; 清屏：把六万四千个字节写成给定颜色（320 x 200）。入参：dl = 颜色。
 ;
 ; 为什么单独一段而不是循环调 clear_block：整屏是一千个八乘八的块，每块都要算一次
@@ -19411,6 +19622,27 @@ fill_tri_n:  times 3 dq 0
 fill_zig_n:  dq 0
 fill_pbase:  dq 0
 fill_pi:     dq 0
+; 填充那一格的读数与它自己的几个游标。
+fill_sq_rows: dq 0
+fill_in:     times 2 db 0
+fill_out:    times 2 db 0
+fp_v:        dq 0
+fp_n:        dq 0
+fp_c:        dq 0
+fp_i:        dq 0
+fp_rows:     dq 0
+fp_ymin:     dq 0
+fp_ymax:     dq 0
+fp_y:        dq 0
+fp_nh:       dq 0
+fp_k:        dq 0
+fp_xa:       dq 0
+fp_xb:       dq 0
+cr_x:        dq 0
+cr_y:        dq 0
+cr_w:        dq 0
+cr_h:        dq 0
+cr_c:        dq 0
 ; 三角形 (100,100) (300,100) (200,300)：一条水平底边、两条斜边。
 ; 点占八字节，低 32 位 x、高 32 位 y。
 fill_tri:
@@ -19425,6 +19657,12 @@ fill_zig:
     dd 200, 100
     dd 100, 300
     dd 0, 100
+; 填充那一格用的方形：(100,60) 到 (108,68)，八乘八，填 0x2F。
+fill_sq:
+    dd 100, 60
+    dd 108, 60
+    dd 108, 68
+    dd 100, 68
 line_claim_ok: db "Yunooka: claim ok who=", 0
 line_claim_full: db "Yunooka: claim full ", 0
 line_claim_early: db "Yunooka: claim early full at ", 0
@@ -19445,6 +19683,9 @@ line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
 line_fill_sort_in: db "Yunooka: fill sort in=", 0
 line_fill_sort_out: db " out=", 0
+line_fill_poly: db "Yunooka: fill poly rows=", 0
+line_fill_poly_in: db " in=", 0
+line_fill_poly_out: db " out=", 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
