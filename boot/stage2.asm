@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 178
+stage2_sectors equ 179
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1413,6 +1413,72 @@ run_font_draw_test:
     call puts64
     mov rdi, 40
     mov rsi, 55
+    call read_pixel
+    call put_hex64
+    call put_nl64
+
+    ; 第二组：一个十六宽的字形。它证明「每行几字节」不是一个写死的数 ——
+    ; 八宽的字每行一字节，而这个每行两字节，右半边（列 8 到 15）也要画得出来。
+    ; 「あ」的十六行里，行 4 是 0001111100000000（列 3 是笔画），
+    ; 而行 9 是 0001010100001000 —— 列 12 在右半边，只画八列的实现到不了那里。
+    mov rdi, 0x3042
+    mov rsi, r14
+    call font_glyph_of
+    test rax, rax
+    jz .miss
+    mov r15, rax
+
+    ; 清 16x16：clear_block 只清 8x8，所以四次。位置与上面那组错开，互不干扰。
+    mov rdi, 100
+    mov rsi, 80
+    xor dl, dl
+    call clear_block
+    mov rdi, 108
+    mov rsi, 80
+    xor dl, dl
+    call clear_block
+    mov rdi, 100
+    mov rsi, 88
+    xor dl, dl
+    call clear_block
+    mov rdi, 108
+    mov rsi, 88
+    xor dl, dl
+    call clear_block
+
+    mov rdi, 100
+    mov rsi, 80
+    mov rdx, r15
+    mov r8b, 0x2F
+    call draw_glyph16w
+
+    ; 四个点：
+    ;   (100,80) 行 0 是 0x0000 —— 暗
+    ;   (103,84) 行 4 列 3 —— 亮，左半边
+    ;   (112,89) 行 9 列 12 —— 亮，右半边（这一格的全部意义）
+    ;   (115,95) 行 15 列 15 —— 暗，右下角也清过
+    mov rsi, line_font_wide_draw
+    call puts64
+    mov rdi, 100
+    mov rsi, 80
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 103
+    mov rsi, 84
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 112
+    mov rsi, 89
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 115
+    mov rsi, 95
     call read_pixel
     call put_hex64
     call put_nl64
@@ -16267,19 +16333,34 @@ draw_glyph_n:
     push r10
     push r11
     push r12
+    push r13
+    push r14
     xor r9, r9                     ; 行 0..r12-1
 .row:
     cmp r9, r12
     jae .done
-    movzx r10, byte [rdx + r9]     ; 这一行的八个位
-    xor r11, r11                   ; 列 0..7
+    xor r11, r11                   ; 列 0..r14-1
 .col:
-    cmp r11, 8
+    cmp r11, r14
     jae .next_row
-    mov rcx, r11                   ; 移位量要在 cl 里
+    ; 取第 r11 列那一位。位图按字节摆，所以先算它落在哪一个字节、再算字节里哪一位：
+    ;   字节 = 列 / 8，位 = 7 - (列 % 8)
+    ; 这就把「每行几字节」变成了一件可以算的事，而不是写死在「第 0 字节」上。
+    ; 八宽的字每行只有第 0 字节，十六宽的有第 0 与第 1 字节。
+    mov rax, r11
+    shr rax, 3                     ; 列 / 8
+    mov rcx, r9
+    imul rcx, r13                  ; 行 * 每行字节数
+    add rcx, rax
+    movzx r10d, byte [rdx + rcx]   ; 这一列所在的字节
+    mov rcx, r11
+    and rcx, 7                     ; 列 % 8
+    mov rax, 7
+    sub rax, rcx                   ; 7 - (列 % 8)
+    mov rcx, rax
     mov rax, r10
-    shl rax, cl                    ; 把第 (7-列) 位顶到最高位
-    test rax, 0x80
+    shr rax, cl                    ; 把这一位右移到最低位
+    test rax, 1
     jz .skip
     ; 裁剪：只在矩形内写。规则是「左闭右开」—— x 落在 [clip_x0, clip_x1) 才算在里面。
     ; 右开是为了让相邻两块窗口共用一条边而不重叠：前一块的 x1 就是后一块的 x0。
@@ -16316,6 +16397,8 @@ draw_glyph_n:
     inc r9
     jmp .row
 .done:
+    pop r14
+    pop r13
     pop r12
     pop r11
     pop r10
@@ -16328,23 +16411,53 @@ draw_glyph_n:
     pop rax
     ret
 
-; 八行的那一档：固件内嵌字表每一个字形都是八个字节。
+; 八行的那一档：固件内嵌字表每一个字形都是八个字节，每行一字节。
 draw_glyph:
     push r12
+    push r13
+    push r14
     mov r12, 8
+    mov r13, 1
+    mov r14, 8
     call draw_glyph_n
+    pop r14
+    pop r13
     pop r12
     ret
 
-; 十六行的那一档：盘上 Unifont 的字形是十六个字节（八宽、十六高）。
+; 十六行、八宽的那一档：盘上 Unifont 的字节拉丁与标点。十六个字节，每行一字节。
 ;
-; 为什么单独一个入口而不是给 draw_glyph 加一个参数：调用它的有两处是包里的绘制指令，
-; 而指令流里的参数是定死的 —— 加一个行数参数就要动指令编码。两个包装器各写死一个数，
+; 为什么单独一个入口而不是给 draw_glyph 加参数：调用它的有两处是包里的绘制指令，
+; 而指令流里的参数是定死的 —— 加参数就要动指令编码。几个包装器各写死一组数，
 ; 指令那一层一个字都不用改。
 draw_glyph16:
     push r12
+    push r13
+    push r14
     mov r12, 16
+    mov r13, 1
+    mov r14, 8
     call draw_glyph_n
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; 十六行、十六宽的那一档：平假名与汉字。三十二个字节，每行两字节。
+;
+; 这一档的存在让「每行几字节」不再是一个可以写死的数：八宽的字每行一字节、
+; 十六宽的两字节，而屏幕上它们要挨在一起排。位图取位因此改成按列算 ——
+; 列 / 8 挑字节、列 % 8 挑位，八宽与十六宽于是走同一条路径。
+draw_glyph16w:
+    push r12
+    push r13
+    push r14
+    mov r12, 16
+    mov r13, 2
+    mov r14, 16
+    call draw_glyph_n
+    pop r14
+    pop r13
     pop r12
     ret
 
@@ -19313,6 +19426,7 @@ line_font_cp: db "Yunooka: font cp ", 0
 line_font_noglyph: db "Yunooka: font glyph not found", 13, 10, 0
 line_font_wide: db "Yunooka: font wide ", 0
 line_font_draw: db "Yunooka: font draw ", 0
+line_font_wide_draw: db "Yunooka: font wide draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
 line_font_miss: db "Yunooka: font not found", 13, 10, 0
 ; 八字节，不带结尾零：比较用的是固定长度（bytes_eq 吃的是 rcx）。
