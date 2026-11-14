@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 187
+stage2_sectors equ 188
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1034,6 +1034,8 @@ long_entry:
     call run_claim_due_test
     ; 表满：六十四条全占掉，第六十五条被拒。上限这件事只有在装满时才看得见。
     call run_claim_full_test
+    ; 署名：一条既定的声明带着宿主的签名，而客人机把它验过去。
+    call run_claim_sign_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4555,6 +4557,68 @@ run_claim_full_test:
     mov rax, r12
     call put_num64
     call put_nl64
+    ret
+
+; 一条声明被署名，而客人机把它验过去了。
+;
+; 前几格证明的是「区间被守住」；这一条证明「一条既定的声明能说清是谁说的」。声明分两种：
+; 临时的住内存、过期就算；既定的要留住、要能证明是谁说的 —— 而署名只有宿主算得出来，
+; 客人机里没有私钥，它能做的只有验。
+;
+; 消息是五个 u32：主体、文件、起、止、截止。定宽而不是分隔符，因为分隔符会出现在字段里
+; 而定宽不会 —— 一个能把两段不同的声明拼成同一串字节的格式，会让一条合法的署名去担保
+; 一条它没签过的声明。
+;
+; 验签本身复用第三环那一套（pt_verify 与 sig_pk、sig_msg、sig_msglen、sig_sig 四个格子）——
+; 两条路要的是同一件事：给定一段字节与一份署名，判断它是不是那把私钥签的。共用一份实现
+; 意味着「换曲线」或「换编码」只要改一处。
+run_claim_sign_test:
+    lea rdi, [sig_pk]
+    lea rsi, [onlysign_pubkey]
+    mov ecx, 8
+    cld
+    rep movsd
+
+    lea rdi, [fs_claim_msg_path]
+    call fs_open_path
+    test rax, rax
+    jz .nomm
+    mov [sig_msglen], rbx
+    mov rsi, [last_addr]
+    lea rdi, [sig_msg]
+    mov rcx, rbx
+    cld
+    rep movsb
+
+    lea rdi, [fs_claim_sig_path]
+    call fs_open_path
+    test rax, rax
+    jz .nomm
+    mov rcx, rbx
+    cmp rcx, 64
+    jne .badsig
+    mov rsi, [last_addr]
+    lea rdi, [sig_sig]
+    cld
+    rep movsb
+
+    call pt_verify
+    test rax, rax
+    jz .bad
+    mov rsi, line_claim_signed
+    call puts64
+    ret
+.bad:
+    mov rsi, line_claim_signed_bad
+    call puts64
+    ret
+.badsig:
+    mov rsi, line_claim_signed_badsig
+    call puts64
+    ret
+.nomm:
+    mov rsi, line_claim_signed_nomm
+    call puts64
     ret
 
 ; 到期：一条声明在截止之前挡人，过了截止就不挡。
@@ -18731,6 +18795,10 @@ claim_tmp:   times 8 dq 0
 line_claim_ok: db "Yunooka: claim ok who=", 0
 line_claim_full: db "Yunooka: claim full ", 0
 line_claim_early: db "Yunooka: claim early full at ", 0
+line_claim_signed: db "Yunooka: claim signed ok", 13, 10, 0
+line_claim_signed_bad: db "Yunooka: claim signed bad", 13, 10, 0
+line_claim_signed_badsig: db "Yunooka: claim signed badsig", 13, 10, 0
+line_claim_signed_nomm: db "Yunooka: claim signed nomm", 13, 10, 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
@@ -19715,6 +19783,8 @@ font_H:     db 0x81, 0x81, 0x81, 0x81, 0xFF, 0x81, 0x81, 0x81
 ;
 ; 路径写成 UTF-16 码元，与 fs_open_path 的约定一致（盘符、冒号、斜杠、名字）。
 fs_font_path: dw 0x03B1, 0x003A, 0x002F, 0x0066, 0x006F, 0x006E, 0x0074, 0x002E, 0x0068, 0x006D, 0x0066, 0x0074, 0
+fs_claim_msg_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x006D, 0x0073, 0x0067, 0
+fs_claim_sig_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x0073, 0x0069, 0x0067, 0
 line_font_sec: db "Yunooka: font sec=", 0
 line_font_len: db " len=", 0
 line_font_magic: db "Yunooka: font magic ok len=", 0
