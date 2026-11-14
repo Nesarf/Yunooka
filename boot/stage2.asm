@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 177
+stage2_sectors equ 178
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1037,6 +1037,8 @@ long_entry:
     ; 字库：按名字找到那一份、魔数对、第一个条目的码点读得出来。这一条把
     ; 「字库」从盘上的一串字节变成一条能走完的链。
     call run_font_test
+    ; 端到端：把盘上那份字形画到屏幕上，再读回两个点。字节从盘上来，中间没有字表。
+    call run_font_draw_test
     ; 未绑定被拒：同一个源 id，这次它登记了却没有主人 —— 拒绝的理由换一格。
     call run_event_unbound_test
     ; 工程失活：同一个工程的四条判决 —— 没名字、失活、被信任、接受。
@@ -1259,6 +1261,56 @@ run_font_test:
 .bad:
     mov rsi, line_font_bad
     call puts64
+    ret
+.miss:
+    mov rsi, line_font_miss
+    call puts64
+    ret
+
+; 端到端的另一半：盘上那份字形被画到屏幕上。
+;
+; 前面那三条证明「盘上那份字库里有什么」，这一条证明「它能被画出来」——
+; 中间没有手写的字表参与，所以「读到的 0x41」与「屏幕上的那些点」是同一条链的两头。
+;
+; 画的是那十六字节里的前八字节，而它们是「八行、每行两字节」布局的前四行 ——
+; 这个布局与 draw_glyph 的 8x8 并不对齐，也不打算在这里对齐（16x16 那一档是另一件事）。
+; 判据要的是「字节从盘上来」，不是「形状好看」：第 0 字节是 0x00（全暗），
+; 第 4 字节是 0x08（只有第 4 位），所以 (x+0,y+0) 必暗而 (x+4,y+4) 必亮。
+; 一个「什么都不画」的实现过不了第二点，一个「全画亮」的实现过不了第一点。
+;
+; 自己再打开一次文件，而不是复用 run_font_test 留下的 last_addr —— 那个变量会被任何
+; 一次 fs_open_path 覆盖，于是两条测试之间只要插进别的文件操作，这一条就静默地画错东西。
+run_font_draw_test:
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r14, [last_addr]           ; 基址要先收好：clear_block 与 draw_glyph 都会用寄存器
+
+    mov rdi, 40
+    mov rsi, 40
+    xor dl, dl                     ; 抹成 0：后面读回来的暗才是真的暗
+    call clear_block
+
+    mov rdi, 40
+    mov rsi, 40
+    lea rdx, [r14 + 20]            ; 第一个条目的位图：条目在 16，码点占四字节
+    mov r8b, 0x2F
+    call draw_glyph
+
+    mov rsi, line_font_draw
+    call puts64
+    mov rdi, 40
+    mov rsi, 40
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 44
+    mov rsi, 44
+    call read_pixel
+    call put_hex64
+    call put_nl64
     ret
 .miss:
     mov rsi, line_font_miss
@@ -19124,6 +19176,7 @@ line_font_sec: db "Yunooka: font sec=", 0
 line_font_len: db " len=", 0
 line_font_magic: db "Yunooka: font magic ok len=", 0
 line_font_cp: db "Yunooka: font cp ", 0
+line_font_draw: db "Yunooka: font draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
 line_font_miss: db "Yunooka: font not found", 13, 10, 0
 ; 八字节，不带结尾零：比较用的是固定长度（bytes_eq 吃的是 rcx）。
