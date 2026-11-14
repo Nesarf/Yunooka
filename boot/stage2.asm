@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 194
+stage2_sectors equ 196
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1042,6 +1042,8 @@ long_entry:
     call run_claim_table_test
     ; 字形描述：命令串读得出来 —— 数出几条命令、几个数字。
     call run_glyph_desc_test
+    ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
+    call run_fill_hits_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4928,6 +4930,164 @@ run_glyph_desc_test:
 .miss:
     mov rsi, line_glyph_desc_miss
     call puts64
+    ret
+
+; 填充器的第一段：一条水平线与多边形各边相遇的位置。
+;
+; 入参 rdi = 顶点数组（每点八字节：低 32 位 x、高 32 位 y，都有符号）
+;      rsi = 顶点数
+;      rdx = 扫描线的 y（整数，这一格不做子像素）
+;      rcx = 输出缓冲，每个交点一个双精度
+;      r8  = 缓冲能放几个
+; 返回 rax = 交点个数。放不下的不算 —— 与「超限不填」是同一条规则：宁可少画一个，
+; 也不要画出一片看不出原因的错。
+;
+; 半开规则：边 (y1,y2) 在 小的 <= y < 大的 里时参与，闭的那一端是下界。这样顶点只被
+; 数一次；顶点被数两次的后果是成对填充错位、整行反色，看起来像填充器全错，其实只错在
+; 边界的开闭上。水平边不参与 —— 它与扫描线重合时交点是整条边，不是一点。
+;
+; 这一格既不算排序也不填充。求交错了后面全错，而它的判据只要两个数就说得清。
+fill_hits:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi                    ; 顶点数组
+    mov r13, rsi                    ; 顶点数
+    mov [fill_y], rdx               ; 扫描线
+    mov r14, rcx                    ; 输出缓冲
+    mov r15, r8                     ; 上限
+    xor rbx, rbx                    ; 已找到几个
+    xor r9, r9                      ; 走到第几条边
+    test r13, r13
+    jz .done
+.edge:
+    cmp r9, r13
+    jae .done
+    mov r11, r9
+    inc r11
+    cmp r11, r13
+    jb .have_j
+    xor r11, r11                    ; 最后一条边回到第零个顶点
+.have_j:
+    movsxd rax, dword [r12 + r9 * 8 + 4]    ; y1
+    movsxd rcx, dword [r12 + r11 * 8 + 4]   ; y2
+    cmp rax, rcx
+    je .next                        ; 水平边
+    mov r10, rax
+    cmp r10, rcx
+    jle .lo_ok
+    mov r10, rcx
+.lo_ok:
+    mov rdx, rax
+    cmp rdx, rcx
+    jge .hi_ok
+    mov rdx, rcx
+.hi_ok:
+    mov r8, [fill_y]
+    cmp r8, r10
+    jl .next
+    cmp r8, rdx
+    jge .next
+    ; x = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+    movsxd rdx, dword [r12 + r9 * 8]        ; x1
+    movsxd r8, dword [r12 + r11 * 8]        ; x2
+    cvtsi2sd xmm2, rdx
+    cvtsi2sd xmm3, rax
+    cvtsi2sd xmm4, r8
+    cvtsi2sd xmm5, rcx
+    subsd xmm4, xmm2                ; x2 - x1
+    subsd xmm5, xmm3                ; y2 - y1
+    cvtsi2sd xmm0, qword [fill_y]
+    subsd xmm0, xmm3                ; y - y1
+    mulsd xmm0, xmm4
+    divsd xmm0, xmm5
+    addsd xmm0, xmm2                ; 再加回 x1
+    cmp rbx, r15
+    jae .done                       ; 超限：不写，停下
+    movsd [r14 + rbx * 8], xmm0
+    inc rbx
+.next:
+    inc r9
+    jmp .edge
+.done:
+    mov rax, rbx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 判据：三角形的两条扫描线各两个交点，第三条线一个都没有。
+;
+; 为什么不是方形而用三角形：方形两条竖边的 x 与扫描线无关 —— 一个根本不读 y 的实现
+; 也能报对那两个数。斜边不一样，y 进不进运算，读数立刻分开：
+;   y=150: x = 300 + 50*(200-300)/200 = 275，另一条 200 + (-150)*(100-200)/(-200) = 125
+;   y=250: 225 与 175
+;   y=50 : 两条斜边的 y 范围都是 [100,300)，50 在下面，零个交点
+;
+; 边序不等于 x 序 —— 150 那一行先 275 后 125。这不是错，是「排序还没做」的证据，
+; 判据把顺序也钉住，否则下一格的排序写与不写都绿。
+run_fill_hits_test:
+    lea rdi, [fill_tri]
+    mov rsi, 3
+    mov rdx, 150
+    lea rcx, [fill_hits_out]
+    mov r8, 32
+    call fill_hits
+    mov [fill_tri_n], rax
+    lea rdi, [fill_tri]
+    mov rsi, 3
+    mov rdx, 250
+    lea rcx, [fill_hits_out + 64]
+    mov r8, 32
+    call fill_hits
+    mov [fill_tri_n + 8], rax
+    lea rdi, [fill_tri]
+    mov rsi, 3
+    mov rdx, 50
+    lea rcx, [fill_hits_out + 128]
+    mov r8, 32
+    call fill_hits
+    mov [fill_tri_n + 16], rax
+
+    mov rsi, line_fill_y150
+    call puts64
+    mov rax, [fill_tri_n]
+    call put_num64
+    mov rsi, line_colon
+    call puts64
+    movsd xmm0, [fill_hits_out]
+    cvttsd2si rax, xmm0
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    movsd xmm0, [fill_hits_out + 8]
+    cvttsd2si rax, xmm0
+    call put_num64
+
+    mov rsi, line_fill_y250
+    call puts64
+    mov rax, [fill_tri_n + 8]
+    call put_num64
+    mov rsi, line_colon
+    call puts64
+    movsd xmm0, [fill_hits_out + 64]
+    cvttsd2si rax, xmm0
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    movsd xmm0, [fill_hits_out + 72]
+    cvttsd2si rax, xmm0
+    call put_num64
+
+    mov rsi, line_fill_up
+    call puts64
+    mov rax, [fill_tri_n + 16]
+    call put_num64
+    call put_nl64
     ret
 
 ; 两趟：第一趟写、第二趟读。区分两趟靠盘上第一个字段是不是 7 —— 全新盘上那个字是零，
@@ -19142,6 +19302,19 @@ claim_due: times 64 dq 0
 ; 它后面紧跟着的是 line_claim_ok 那几个字符串，于是「claim ok」那几行凭空消失了。
 ; 越界写不会报错，它只会让某处的字符串悄悄变形。
 claim_tmp:   times 8 dq 0
+; 填充器求交那一格的三样东西：扫描线、三区的输出、三行的个数。
+;
+; 个数放内存而不是寄存器：这一层里 ata_read 有过不守约定、把循环变量拆掉的先例，
+; 于是这里的习惯是把「跨调用还要用」的东西一律落到内存里。
+fill_y:      dq 0
+fill_hits_out: times 32 dq 0
+fill_tri_n:  times 3 dq 0
+; 三角形 (100,100) (300,100) (200,300)：一条水平底边、两条斜边。
+; 点占八字节，低 32 位 x、高 32 位 y。
+fill_tri:
+    dd 100, 100
+    dd 300, 100
+    dd 200, 300
 line_claim_ok: db "Yunooka: claim ok who=", 0
 line_claim_full: db "Yunooka: claim full ", 0
 line_claim_early: db "Yunooka: claim early full at ", 0
@@ -19157,6 +19330,9 @@ line_claim_tab_saved: db "Yunooka: claim table saved ", 0
 line_claim_tab_fail: db "Yunooka: claim table failed", 13, 10, 0
 line_glyph_desc: db "Yunooka: glyph desc cmds=", 0
 line_glyph_desc_miss: db "Yunooka: glyph desc missing", 13, 10, 0
+line_fill_y150: db "Yunooka: fill hits y150=", 0
+line_fill_y250: db " y250=", 0
+line_fill_up: db " up=", 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
@@ -20416,3 +20592,5 @@ seed_bytes: dd 0
 ; 上限 = 引导之后那一段占的字节数。它与 boot.asm 里那句 mov al、build.mjs 里的上限、
 ; 以及种子的起始扇区是同一组数 —— 四个数字一起改，少一个就会在别处报出来。
 times ((($-$$)+511)/512)*512-($-$$) db 0
+
+
