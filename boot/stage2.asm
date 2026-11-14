@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 193
+stage2_sectors equ 194
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1040,6 +1040,8 @@ long_entry:
     call run_claim_persist_test
     ; 整张表：写几条、读回几条。扇区与上面那一条分开，隔离之后再谈遍历。
     call run_claim_table_test
+    ; 字形描述：命令串读得出来 —— 数出几条命令、几个数字。
+    call run_glyph_desc_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4851,6 +4853,80 @@ run_claim_table_test:
     ret
 .fail:
     mov rsi, line_claim_tab_fail
+    call puts64
+    ret
+
+; 一条字形描述：读它、数出几条命令、几个数字。
+;
+; 这一格不做光栅化 —— 把轮廓填成像素要一个扫描线填充器，而那与「读得懂命令串」是两件
+; 不同的活。它要证明的是：文件读得到、命令字母认得出、而数字能用现成的解析器吃下去。
+;
+; 判据落两个数：命令数与数字数。只数命令的话，一个「数大写字母」的实现也能过，而它根本
+; 不懂坐标；只数数字则相反 —— 两个数一起才说明这一串真的被读成了一个结构。
+;
+; rsi 每次从 [last_addr] 重读：parse_decimal 会毁掉一批寄存器，而「缓冲在哪」这件事
+; 不该指望它替谁留着。
+run_glyph_desc_test:
+    lea rdi, [fs_glyph_desc_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r12, rbx
+    shr r12, 1                     ; 字节数换成码元数
+    xor r13, r13
+.skip:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, ':'
+    jne .skip
+    xor r14, r14                   ; 命令数
+    xor r15, r15                   ; 数字数
+.cmd:
+    cmp r13, r12
+    jae .done
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    cmp ax, 'M'
+    je .is_cmd
+    cmp ax, 'L'
+    je .is_cmd
+    cmp ax, 'C'
+    je .is_cmd
+    cmp ax, 'Z'
+    je .is_cmd
+    cmp ax, '0'
+    jb .next
+    cmp ax, '9'
+    ja .next
+    mov rdi, [last_addr]
+    lea rdi, [rdi + r13 * 2]
+    mov rcx, r12
+    sub rcx, r13
+    call parse_decimal
+    add r13, rax
+    inc r15
+    jmp .cmd
+.is_cmd:
+    inc r14
+.next:
+    inc r13
+    jmp .cmd
+.done:
+    mov rsi, line_glyph_desc
+    call puts64
+    mov rax, r14
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, r15
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_desc_miss
     call puts64
     ret
 
@@ -19079,6 +19155,8 @@ line_claim_lost: db "Yunooka: claim lost", 13, 10, 0
 line_claim_tab_load: db "Yunooka: claim table load ", 0
 line_claim_tab_saved: db "Yunooka: claim table saved ", 0
 line_claim_tab_fail: db "Yunooka: claim table failed", 13, 10, 0
+line_glyph_desc: db "Yunooka: glyph desc cmds=", 0
+line_glyph_desc_miss: db "Yunooka: glyph desc missing", 13, 10, 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
@@ -20065,6 +20143,7 @@ font_H:     db 0x81, 0x81, 0x81, 0x81, 0xFF, 0x81, 0x81, 0x81
 fs_font_path: dw 0x03B1, 0x003A, 0x002F, 0x0066, 0x006F, 0x006E, 0x0074, 0x002E, 0x0068, 0x006D, 0x0066, 0x0074, 0
 fs_claim_msg_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x006D, 0x0073, 0x0067, 0
 fs_claim_sig_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x0073, 0x0069, 0x0067, 0
+fs_glyph_desc_path: dw 0x03B1, 0x003A, 0x002F, 0x0067, 0x006C, 0x0079, 0x0070, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x0067, 0x0064, 0
 line_font_sec: db "Yunooka: font sec=", 0
 line_font_len: db " len=", 0
 line_font_magic: db "Yunooka: font magic ok len=", 0
