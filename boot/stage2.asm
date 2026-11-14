@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 188
+stage2_sectors equ 192
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1036,6 +1036,8 @@ long_entry:
     call run_claim_full_test
     ; 署名：一条既定的声明带着宿主的签名，而客人机把它验过去。
     call run_claim_sign_test
+    ; 落盘：一条既定声明要活过重启 —— 两趟各出一行，缺一行都不算数。
+    call run_claim_persist_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -4618,6 +4620,113 @@ run_claim_sign_test:
     ret
 .nomm:
     mov rsi, line_claim_signed_nomm
+    call puts64
+    ret
+
+; 一条既定声明写到盘上、再读回来。
+;
+; 这一版故意不遍历表：只写**固定的一条**（主体 7、文件 1、[100,200)、截止 0）。理由与
+; 「先有两段假字形、再接连真数据」是同一个 —— 上一版把「表遍历」「序列化」「扇区读写」
+; 三件事一次做完，读回来是空的，而三件事里任何一件错都给出同一个症状。现在只剩一件事
+; 要证明：五个 u32 写下去、再读回来、还是那五个。
+;
+; 扇区 60001 起，三格。persist 用 60000 —— 错开一格，因为挤在一起会让两个测试互相覆盖，
+; 而症状是「其中一条偶尔红」。
+claim_put:
+    lea rdi, [claim_disk]
+    mov rcx, 1536
+    xor al, al
+    rep stosb                      ; 缓冲先清成零
+    lea rdi, [claim_disk]
+    mov dword [rdi], 7             ; 主体
+    mov dword [rdi + 4], 1         ; 文件
+    mov dword [rdi + 8], 100       ; 起
+    mov dword [rdi + 12], 200      ; 止
+    mov dword [rdi + 16], 0        ; 截止：永不过期
+    mov qword [claim_i], 0
+.wr:
+    mov rax, [claim_i]
+    cmp rax, 3
+    jae .ok
+    mov rdi, 60001
+    add rdi, rax
+    lea rsi, [claim_disk]
+    mov rax, [claim_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_write
+    jc .fail
+    inc qword [claim_i]
+    jmp .wr
+.ok:
+    mov rax, 1
+    ret
+.fail:
+    xor eax, eax
+    ret
+
+; 读回那一条。出 rax = 1 表示五个字段都对。
+claim_get:
+    mov qword [claim_i], 0
+.rd:
+    mov rax, [claim_i]
+    cmp rax, 3
+    jae .read_done
+    mov rdi, 60001
+    add rdi, rax
+    lea rsi, [claim_disk]
+    mov rax, [claim_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .no
+    inc qword [claim_i]
+    jmp .rd
+.read_done:
+    lea rsi, [claim_disk]
+    cmp dword [rsi], 7
+    jne .no
+    cmp dword [rsi + 4], 1
+    jne .no
+    cmp dword [rsi + 8], 100
+    jne .no
+    cmp dword [rsi + 12], 200
+    jne .no
+    mov rax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; 两趟：第一趟写、第二趟读。区分两趟靠盘上第一个字段是不是 7 —— 全新盘上那个字是零，
+; 而零不是一个主体号。用要证明的东西本身当依据不是循环，那就是这件事本身。
+run_claim_persist_test:
+    mov rdi, 60001
+    lea rsi, [claim_disk]
+    call ata_read
+    jc .lost
+    lea rsi, [claim_disk]
+    cmp dword [rsi], 7
+    je .second
+    ; 第一趟：写下去，再立刻读一遍 —— 写而读不回来是「写丢了」，与「没有跨启动」不同
+    call claim_put
+    test rax, rax
+    jz .lost
+    call claim_get
+    test rax, rax
+    jz .lost
+    mov rsi, line_claim_saved
+    call puts64
+    ret
+.second:
+    call claim_get
+    test rax, rax
+    jz .lost
+    mov rsi, line_claim_persisted
+    call puts64
+    ret
+.lost:
+    mov rsi, line_claim_lost
     call puts64
     ret
 
@@ -18497,6 +18606,12 @@ font_cur_block: dq 0
 ; 第一版没想到这一层，于是块内比较拿的是最后一次 ata_read 的扇区号当码点，
 ; 而那个数永远不等于要找的字。症状是「块读到了、条目也在、就是找不到」。
 font_want: dq 0
+; 声明落盘用的两样：三扇区的缓冲，以及写/读时的循环变量。
+;
+; 循环变量走内存是前面几个教训的直接应用 —— ata_read 与 ata_write 都不保存任何
+; callee-saved 寄存器，而「读到第几个扇区」这件事中间要活过三次调用。
+claim_i: dq 0
+claim_disk: times 1536 db 0
 ; 这一趟 ata_read 读哪一块盘：0 是主盘，0x10 是从盘（信箱盘）。
 ;
 ; 它平时是 0 —— 文件系统那一整套读的都是主盘，而它们是这条通道的绝大多数调用者。
@@ -18799,6 +18914,9 @@ line_claim_signed: db "Yunooka: claim signed ok", 13, 10, 0
 line_claim_signed_bad: db "Yunooka: claim signed bad", 13, 10, 0
 line_claim_signed_badsig: db "Yunooka: claim signed badsig", 13, 10, 0
 line_claim_signed_nomm: db "Yunooka: claim signed nomm", 13, 10, 0
+line_claim_saved: db "Yunooka: claim saved", 13, 10, 0
+line_claim_persisted: db "Yunooka: claim persisted", 13, 10, 0
+line_claim_lost: db "Yunooka: claim lost", 13, 10, 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0

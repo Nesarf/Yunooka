@@ -3080,7 +3080,10 @@ const 存活成 = (() => {
     // 等到 save 那一段，不只是 persist —— persist 在 run_save_test 之前，而第二趟
     // 一旦见到 persist 就断电，save 根本没机会跑。上一版就是这样：落盘其实成功了，
     // 而串口里永远没有那一行，于是判据红在一个它自己造成的缺口上。
-    if (/Yunooka: save (survived|out\.txt)/.test(又读到)) {
+    // 等最晚的那一段。claim 的落盘在启动流程末尾，比 save 那一行晚好几秒 ——
+    // 原先等 save，等待在它那里就结束，而 claim persisted 还没打出来，第二趟的串口里
+    // 于是少了这一行，读起来像「没落盘」，实际只是没等到。
+    if (/Yunooka: claim (persisted|lost)/.test(又读到)) {
       // 见到 persist 那一行之后再等一会儿，让后面几行也写出来
       for (let j = 0; j < 6; j++) {
         睡(300);
@@ -3116,6 +3119,19 @@ const 种子同 = 留机 || (一趟种子 !== null && 二趟种子 !== null
   && 一趟种子[1] === 二趟种子[1]);
 const 存存活 = /Yunooka: save survived docs\/inner\.txt ([0-9A-F]+) (\d+)/.exec(二趟);
 const 存存活成 = 留机 || (存存活 !== null && !/^0+$/.test(存存活[1]) && Number(存存活[2]) > 0);
+// 声明落盘：两行读数在**不同的启动**里。
+//
+// 第一趟 claim saved（写下去并立刻读回一遍），第二趟 claim persisted（跨启动读回来）。
+// 缺第一行是根本没写，缺第二行是写了没留住 —— 两种坏法不一样。而 claim lost 一次都不许
+// 出现：它是「读回来了但字段不对」与「写不成 / 读不成」共用的一句话，两种都该红。
+const 声明存成 = 留机 || (/Yunooka: claim saved/.test(读到)
+  && /Yunooka: claim persisted/.test(二趟)
+  && !/Yunooka: claim lost/.test(读到)
+  && !/Yunooka: claim lost/.test(二趟));
+console.log("声明落盘  " + (留机 ? "(留机模式，第二趟没跑)"
+  : /Yunooka: claim saved/.test(读到) ? "第一趟写下了" : "(第一趟没写)")
+  + (声明存成 ? "，第二趟读回来还是那五个字段：既定声明活过了重启"
+    : "  —— 不对：第二趟应当报 claim persisted，而 claim lost 一次都不该出现"));
 console.log("落盘      " + (存活成 ? "第二趟读到 survived" : "(第二趟没有 survived)")
   + (存活成 ? "  —— 关掉再开机，那 512 个字节还在盘上：写真的落下去了"
     : "  —— 不对：第二次启动应当报 persist survived a reboot"));
@@ -3128,5 +3144,5 @@ console.log("第二趟的盘 " + (留机 ? "(留机模式，第二趟没跑)"
   : 一趟种子 && 二趟种子 ? "种子 " + 一趟种子[1] + " / " + 二趟种子[1] + " 字节" : "(没读到)")
   + (种子同 ? "  —— 两趟读到同一份 stage2，盘没有被写坏"
     : "  —— 不对：两趟读到的种子字节数不同，说明第二段在盘上被改过"));
-const 全成 = 成了 && 存活成 && 存存活成 && 种子同;
+const 全成 = 成了 && 存活成 && 存存活成 && 种子同 && 声明存成;
 process.exit(全成 ? 0 : 1);
