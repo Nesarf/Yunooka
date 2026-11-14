@@ -2896,6 +2896,14 @@ if (!成了) {
   fs.writeFileSync(落, 读到, "utf8");
   console.log("这一趟红了，完整串口输出留在 " + 落);
 }
+// 绿的样本也要留，因为它回答的是红样本回答不了的那个问题：一条判据是「本来就这样」，
+// 还是「被这一趟改坏了」。只有一份红的，看见现象却看不见它的来处 —— 上一轮就是这样
+// 在「信箱那一行不见了」上原地推了好几圈。红的自动留，绿的按 --save-log 留。
+if (成了 && process.argv.includes("--save-log")) {
+  const 落 = path.join(建, "last-run.txt");
+  fs.writeFileSync(落, 读到, "utf8");
+  console.log("完整串口输出留在 " + 落);
+}
 
 if (!留机) {
   // 在关掉之前问一次虚拟机的内部计数。

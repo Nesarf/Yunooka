@@ -86,7 +86,7 @@ stage2:
     ; 之后它是客人机三重故障的引信。所以它留着，而串口那条通道的结论是「用文件」。
     call uart_init                ; 先把这个 16550 设成已知状态，再往下走
     call serial_wait              ; 握手：主机连上之后才继续，输出的起点由它决定
-    mov si, line2
+    mov eax, line2
     call serial_print
 
     ; 三批各读一个段。每一批都自己写一次 LBA —— 这一点是实测出来的：
@@ -141,7 +141,7 @@ stage2:
     pop es
     jc .seed_bad
 
-    mov si, line3ok
+    mov eax, line3ok
     call serial_print
     ; 这一句原先在 ds = 0x1000 下读 [seed_bytes]，而那条指令是 66 A1 28 03 ——
     ; 16 位地址只取低 16 位（0x328），于是它读的是 0x10328，而不是 0x20328。
@@ -154,18 +154,18 @@ stage2:
     mov eax, [seed_bytes]
     pop ds
     call put_num
-    mov si, line_nl
+    mov eax, line_nl
     call serial_print
     jmp .go32
 
 .seed_bad:
     ; 种子读到的东西不对，但它能不能进 64 位是另一件事 —— 两件事分开报，所以这里
     ; 不停机，继续往下走。判据因此能同时回答两个问题：种子对了吗、长模式到了吗。
-    mov si, line3bad
+    mov eax, line3bad
     call serial_print
     jmp .go32
 .seed_fail:
-    mov si, line3fail
+    mov eax, line3fail
     call serial_print
     jmp .go32
 .hang:
@@ -196,6 +196,14 @@ stage2:
     ; 这件事要由截图看，串口只能证明内存可写可读。
     mov ax, 0x0013
     int 0x10
+    ; 重设段寄存器：BIOS 的中断处理不保证保存 ds 与 es，而这一族调用里只有它们
+    ; 让「标签的低十六位」等于「相对 0x10000 的偏移」。int 0x10 换模式要动 VGA 的
+    ; 内部状态，谁也不知道它顺手把 ds 放成了什么 —— 一次实测里，这一句之后的第一次
+    ; int 0x13 读盘就再也没有回来，而串口停在换模式之前那一行，既不报错也不重启。
+    ; 设回去的代价是两条 mov，而漏掉它的代价是一整轮排查。
+    mov ax, 0x1000
+    mov ds, ax
+    mov es, ax
     ; 文件系统的扇区先读进来：超级块、根目录、docs 目录、docs/sub、hello.txt、
     ; note.txt、cmd.txt、repl.txt、math.txt、prog.hmtn、eicar.txt、clean.txt、
     ; rules.txt、plot.txt、fake.txt、core.bin —— 一共十七个，从第 1024 号起。
@@ -220,7 +228,7 @@ stage2:
     mov word [dap_count], 41       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
-    mov si, line_fs_preread
+    mov eax, line_fs_preread
     call serial_print
 .fs_ready:
 
@@ -263,15 +271,15 @@ stage2:
     call same_es
     pop es
     jc .mbox_bad
-    mov si, line_mbox_ok
+    mov eax, line_mbox_ok
     call serial_print
     jmp .mbox_done
 .mbox_bad:
-    mov si, line_mbox_bad
+    mov eax, line_mbox_bad
     call serial_print
     jmp .mbox_done
 .mbox_fail:
-    mov si, line_mbox_fail
+    mov eax, line_mbox_fail
     call serial_print
 .mbox_done:
 
@@ -290,7 +298,7 @@ stage2:
     mov word [dap_count], 4
     call read_batch
     jnc .fs2_ok
-    mov si, line_fs2_fail
+    mov eax, line_fs2_fail
     call serial_print
 .fs2_ok:
     mov al, [mbox_save]
@@ -412,10 +420,19 @@ serial_wait:
     ret
 
 ; 一批读：按 DAP 里的段:偏移与 LBA 读进去。进位由 int 0x13 给出，原样交回。
+;
+; xor al, al 不是可有可无的一句。int 0x13 的扩展读用 ax = 0x42xx，其中 al 是子功能：
+; 零才是「读」，非零是「写」或未定义。这个例程从第一版起就只设 ah，靠的是调用者
+; 恰好把 al 留在零 —— 而它一直是零，因为打完话之后 al 是字符串的终止符。加字库那一轮
+; 把打印换成三十二位寻址之后，打印会把参数（一个地址）恢复进 eax，al 于是成了地址的
+; 低字节，而第一处 read_batch 就这么挂住了：串口里最后一行是「vga done」，之后什么
+; 都没有，也不报错 —— 因为 int 0x13 在做一件不是读的事，然后永远等下去。
+; 所以这里把 al 明写出来：调用者不该替这个例程付一个它自己没说的约定。
 read_batch:
     push si
     mov si, dap
     mov ah, 0x42
+    xor al, al
     mov dl, [drive]
     int 0x13
     pop si
@@ -472,20 +489,55 @@ same_es:
 
 ; 串口打印字符串（以零结尾）。每字节先等 LSR 的发送器空位 —— 没有这个等待，
 ; 头几个字节会丢（这一条是第三块砖时踩出来的）。
+;
+; 参数是 eax，一个绝对地址（这个文件头上有 [org 0x10000]，所以 mov eax, 某个标签
+; 拿到的值里已经含了段起始）。
+;
+; 这一条改过两次，两次是同一个问题的两个面：实模式里一个地址能用多宽。
+;
+; 第一次用 si + lodsb。si 是十六位，只能指到段内 64 KB；越界之后 NASM 不报错，只把
+; 地址截成低十六位，于是打出来的是那一小块偏移上的机器码，遇到零就停。加字库那一轮
+; 往第二段里插了几百字节，line_mbox_ok 被推出 64 KB，串口里那句「mailbox ok」就变成
+; 了一个 f 加几个乱字节。
+;
+; 第二次改成 edi + 三十二位寻址。地址不再被截断，但实模式的段限长是硬的 64 KB：
+; 偏移一旦超过 0xFFFF 就报 #GP，而这时 IDT 还是空的，于是三重故障 —— 不打印、
+; 不报错、也不重启。line_nl 在 0xE46A 上照打，mailbox ok 在 0x10041 上静默消失，
+; 两句话挨着几行代码，看起来像打印机时好时坏。
+;
+; 所以这里不再假定一个固定的 ds。按地址自己选段：段 = 地址 >> 4，偏移 = 地址 & 0xF，
+; 两者相加正好回到那个绝对地址，而句首偏移最多 15 —— 字符串比十六字节长也没关系，
+; 段内偏移可以一路长到 64 KB。ds 用完还回去，调用者看到的与进来时一样。
 serial_print:
-    lodsb
+    push edx
+    push edi
+    push ds
+    mov edi, eax
+    shr eax, 4
+    mov ds, ax
+    and edi, 0x0f
+.l:
+    mov al, [edi]
     test al, al
     jz .done
+    inc edi
     mov dx, 0x3FD
 .wait:
     in al, dx
     test al, 0x20
     jz .wait
-    mov al, [si-1]
+    mov al, [edi-1]
     mov dx, 0x3F8
     out dx, al
-    jmp serial_print
+    jmp .l
 .done:
+    pop ds
+    pop edi
+    pop edx
+    ; 末尾把 eax 清成零，与旧的 lodsb 版本一致：那条路的循环以读到终止符结束，
+    ; 所以它返回时 al 本来就是零，而有好几处代码（最要紧的是 read_batch 里的子功能号）
+    ; 一直靠着这个零。清零写在这里，那个依赖就不必再由调用者去猜。
+    xor eax, eax
     ret
 
 ; 打印 eax 的十进制值。除法先给出低位，所以余数压栈、最后倒着弹出来。
@@ -17608,9 +17660,11 @@ seed_magic: db "HMYRB"
 
 ; Disk Address Packet，16 字节。每次调用前重设 count 与 off/seg —— int 0x13 会把
 ; count 改成实际读到的扇区数，也会把 lba 推进到下一批的位置。
-dap:
-    db 0x10
-    db 0
+;
+; 头两个字节写在标签同一行，不是排版爱好：独占一行的标签在 nasm 的清单里没有地址列，
+; 而 build 的那条 64 KB 检查正是按清单里的地址查的 —— 它会把这种标签当成「查不到」
+; 跳过，于是 dap 一直没被这条检查看过。写在一行，它就有了地址，检查才管得到它。
+dap:    db 0x10, 0
 dap_count:
     dw 64
 dap_off:
