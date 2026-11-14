@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 180
+stage2_sectors equ 181
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -225,7 +225,7 @@ stage2:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 51       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 53       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1213,43 +1213,156 @@ run_block_test:
     call put_nl64
     ret
 
-; 按码点取字形位图的地址。rdi = 码点，rsi = 字库基址。
-; 出 rax = 位图地址，0 = 没找到。
+; 打开字库：把头部与块表读进常驻缓冲。rdi = 字库起始扇区。出 rax = 1 成功 / 0 不是字库。
 ;
-; 条目是变长的（版本二）：四字节码点 + 一字节宽 + 位图，而位图长度是「宽 / 8 × 16」，
-; 也就是「宽 × 2」个字节。所以走到下一条要加「5 + 宽 × 2」——
-;   八宽   5 + 16 = 21
-;   十六宽 5 + 32 = 37
-; 这一条是版本二带来的唯一实质变化：版本一的条目定长二十，跳过它只要加常数。
+; 读两轮，因为「表有多长」写在头里 —— 头要先读到才知道表有多长。第一轮读一个扇区
+; （头二十四个字节一定在第一个扇区里），拿到表长；第二轮把剩下的补齐。全量时块表
+; 是十四 KB、二十八个扇区，一次读不下，也不必猜一个够大的数。
 ;
-; 线性扫：九十五个条目时那是几十次比较，比「先猜再对」便宜，也比「要求排好序再二分」
-; 少一个约定。等字库涨到几万条时二分会是独立的一格，而不是混在这里的一行优化。
+; 缓冲按上限分配而不是按需要：块表最大也就八百九十三项、十四 KB，取十六 KB；
+; 块缓冲取四 KB，因为一块最多六十四条、每条的位图最多三十二字节，合起来不到三 KB。
+; 多要的那点内存换来「不必在热路径上判断够不够」。
+;
+; 循环变量与「要读几个扇区」都走内存：ata_read 不保存任何 callee-saved 寄存器，
+; 所以把它们放在 rbx 或 r13 里会被它换掉。第一版就是那样写的，症状是块表只读了
+; 第一个扇区，而块表跨了不止一个扇区时后面的项全是零。
+font_open:
+    mov [font_sec], rdi
+    mov qword [font_block_no], -1  ; 缓冲里什么都没读
+    mov rdi, 16384
+    call alloc64
+    mov [font_head], rax
+    mov rdi, 4096
+    call alloc64
+    mov [font_block], rax
+    mov rdi, [font_sec]
+    mov rsi, [font_head]
+    call ata_read
+    jc .fail
+    mov rdi, [font_head]
+    lea rsi, [font_magic]
+    mov rcx, 8
+    call bytes_eq
+    jc .fail
+    mov rax, [font_head]
+    mov eax, [rax + 20]            ; 块表字节长度
+    add eax, 24                    ; 加上头部
+    add eax, 511
+    shr eax, 9                     ; 需要几个扇区（向上取整）
+    mov [font_cur_n], rax          ; 临时借这个格子记总数
+    mov qword [font_read_i], 1
+.more:
+    mov rax, [font_read_i]
+    cmp rax, [font_cur_n]
+    jae .ok
+    mov rdi, [font_sec]
+    add rdi, rax
+    mov rsi, [font_head]
+    mov rax, [font_read_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .fail
+    inc qword [font_read_i]
+    jmp .more
+.ok:
+    mov rax, 1
+    ret
+.fail:
+    xor eax, eax
+    ret
+
+; 按码点取字形位图。rdi = 码点。出 rax = 位图地址（在块缓冲里），0 = 没找到。
+;
+; 两步：先在块表里挑「起始码点不大于目标的最后一块」，再在那块里线性找。
+; 块表常驻，所以第一步不读盘；块要读，而「缓冲里已经是那一块」就不重读 ——
+; 同一段文字里相邻的字多半落在同一块里，而重读的代价是一次 ATA 调用。
+;
+; 这一步是规模的全部：五万七千个字形线性找要五万多次比较，而分块之后是八百多次
+; 块表比较加六十四次块内比较。块数涨了，那块内比较的次数不变 —— 这是它便宜的原因。
 font_glyph_of:
     push rbx
+    push rcx
     push rdx
     push r12
-    mov ebx, [rsi + 12]            ; 条目数
-    xor edx, edx                   ; 从第一条起（相对偏移 16）
-.scan:
-    test ebx, ebx
-    jz .none
-    mov eax, [rsi + rdx + 16]      ; 这一条的码点
+    push r13
+    push r14
+    push r15
+    mov [font_want], rdi           ; 码点先落内存：下面读块时 rdi 要装扇区号
+    mov rbx, [font_head]
+    mov rcx, [rbx + 20]
+    shr rcx, 4                     ; 块数（每项十六字节）
+    xor r13, r13                   ; 表偏移
+    xor r15, r15                   ; 正在看第几块
+    mov r12, -1                    ; 选中第几块（-1 = 一块都不合适）
+.pick:
+    test rcx, rcx
+    jz .picked
+    mov eax, [rbx + r13 + 24]      ; 这一块的起始码点
     cmp rax, rdi
+    ja .picked                     ; 起始码点已经大过目标：上一块才是
+    mov r12, r15
+    add r13, 16
+    inc r15
+    dec rcx
+    jmp .pick
+.picked:
+    test r12, r12
+    js .none
+    imul r13, r12, 16
+    mov eax, [rbx + r13 + 28]
+    mov [font_cur_sec], rax        ; 这一块在字库里的扇区偏移
+    mov eax, [rbx + r13 + 32]
+    mov [font_cur_n], rax          ; 占几个扇区
+    mov eax, [rbx + r13 + 36]
+    mov [font_cur_entries], rax    ; 有几条
+    mov [font_cur_block], r12
+    cmp r12, [font_block_no]
+    je .have                       ; 缓冲里就是这一块
+    mov qword [font_read_i], 0
+.read:
+    mov rax, [font_read_i]
+    cmp rax, [font_cur_n]
+    jae .read_done
+    mov rdi, [font_sec]
+    add rdi, [font_cur_sec]
+    add rdi, rax
+    mov rsi, [font_block]
+    mov rax, [font_read_i]
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .none                       ; 读不到就当没找到，上层报 not found
+    inc qword [font_read_i]
+    jmp .read
+.read_done:
+    mov rax, [font_cur_block]
+    mov [font_block_no], rax
+.have:
+    mov rsi, [font_block]
+    mov rcx, [font_cur_entries]
+.find:
+    test rcx, rcx
+    jz .none
+    mov eax, [rsi]
+    cmp rax, [font_want]
     je .hit
-    movzx r12d, byte [rsi + rdx + 20]   ; 这一条的宽
-    lea rdx, [rdx + r12 * 2 + 5]        ; 跳过「五字节头 + 位图」
-    dec ebx
-    jmp .scan
+    movzx edx, byte [rsi + 4]
+    lea rsi, [rsi + rdx * 2 + 5]
+    dec rcx
+    jmp .find
 .hit:
-    lea rax, [rsi + rdx + 21]      ; 越过五字节头就是位图
-    pop r12
-    pop rdx
-    pop rbx
-    ret
+    lea rax, [rsi + 5]             ; 越过五字节头就是位图
+    jmp .out
 .none:
     xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
     pop r12
     pop rdx
+    pop rcx
     pop rbx
     ret
 
@@ -1282,12 +1395,12 @@ run_font_test:
     call put_num64
     call put_nl64
 
-    mov r13, [last_addr]
-    mov rdi, r13
-    lea rsi, [font_magic]
-    mov rcx, 8
-    call bytes_eq
-    jc .bad
+    ; 头部与块表读进常驻缓冲。font_open 自己验魔数 —— 所以「魔数对」这件事
+    ; 从这一格起由它回答，而不是在这里再比一次那八个字节。
+    mov rdi, r14
+    call font_open
+    test rax, rax
+    jz .bad
     mov rsi, line_font_magic
     call puts64
     mov rax, r12
@@ -1297,7 +1410,6 @@ run_font_test:
     ; 三、一个能画的字形：按码点查出它的位置，再把码点从盘上读回来。
     ;     读回来才是判据 —— 传进去的 'A' 不算数。
     mov rdi, 'A'
-    mov rsi, r13
     call font_glyph_of
     test rax, rax
     jz .noglyph
@@ -1313,7 +1425,6 @@ run_font_test:
     ;     那么它跳条目的步长就错（八宽二十一、十六宽三十七），于是要么读不到、
     ;     要么读到一个别人的字形。所以这一格验的是步长，不只是宽度那一字节。
     mov rdi, 0x3042
-    mov rsi, r13
     call font_glyph_of
     test rax, rax
     jz .noglyph
@@ -1331,6 +1442,17 @@ run_font_test:
 .noglyph:
     mov rsi, line_font_noglyph
     call puts64
+    ; 诊断：块数与表长。这两样是 font_open 从盘上读到的，而「查不到」可能错在
+    ; 头没读对、也可能错在块表扫描 —— 先把「头读到了什么」摆出来。
+    mov rax, [font_head]
+    mov eax, [rax + 16]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, [font_head]
+    mov eax, [rax + 20]
+    call put_num64
+    call put_nl64
     ret
 .bad:
     mov rsi, line_font_bad
@@ -1359,12 +1481,20 @@ run_font_draw_test:
     call fs_open_path
     test rax, rax
     jz .miss
-    mov r14, [last_addr]           ; 基址要先收好：clear_block 与 draw_glyph 都会用寄存器
+    ; 字库只开一次。run_font_test 已经开过 —— 而 font_open 要读盘，第二次读多一次
+    ; ata_read，多一次它就可能偶发不理人（那一段自己的注释写着这件事）。
+    ; 已经开着就复用：常驻缓冲与块表对同一份字库是同一份东西。
+    cmp qword [font_head], 0
+    jne .opened
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.opened:
     ; 画 'A' 而不是「第一条」。条目顺序是存储层的事，而这一条要证明的是「按码点找得到、
     ; 画出来是它」；第一个条目现在是空格（U+0020，全零），画它是一块空，那样
     ; 「什么都没画」与「画对了」分不开。
     mov rdi, 'A'
-    mov rsi, r14
     call font_glyph_of
     test rax, rax
     jz .miss
@@ -1424,7 +1554,6 @@ run_font_draw_test:
     ; 「あ」的十六行里，行 4 是 0001111100000000（列 3 是笔画），
     ; 而行 9 是 0001010100001000 —— 列 12 在右半边，只画八列的实现到不了那里。
     mov rdi, 0x3042
-    mov rsi, r14
     call font_glyph_of
     test rax, rax
     jz .miss
@@ -18198,6 +18327,36 @@ frame_slotbase: times 4 dq 0
 instr_offsets: times 64 dq 0
 test_arg: dq 1
 ata_buf: dq 0
+; 字库那一层的三个地址，与「缓冲里现在是第几块」。
+;
+; 为什么头与块表要常驻：全量字库有八百多块，而块表是一张「第几块从哪个扇区起」的
+; 表 —— 那张表每查一个字都要用，所以它得在内存里。它比整个字库小三个数量级
+; （几百个十六字节的项，对十二兆的位图）。
+;
+; font_block_no 初值是 -1：表示缓冲里什么都没有。用 0 当「空」不行 —— 第 0 块是
+; 一个真的块，而那会让第一次查第 0 块里的字时以为已经读过。
+font_sec: dq 0
+font_head: dq 0
+font_block: dq 0
+font_block_no: dq -1
+; 缓冲里那一块的三件事：它在字库里的扇区偏移、占几个扇区、有几条。
+; 放内存而不是留在寄存器里，是因为读块那段要同时用 rdi（扇区）、rsi（目标地址）、
+; rax（偏移）与一个循环变量 —— 而这一份文件里「寄存器被吃掉」的教训已经够多了。
+font_cur_sec: dq 0
+font_cur_n: dq 0
+font_cur_entries: dq 0
+; 读块时的循环变量。放内存是因为 ata_read 不保存任何 callee-saved 寄存器 ——
+; 第一次写这一版时它被放在 r15 里，而 ata_read 一进去就把它换了，于是「读三块扇区」
+; 变成读一块、然后拿一个别的数当次数。症状是块内找不到任何码点，而魔数照样对。
+font_read_i: dq 0
+; 正在读的那一块是第几块。也要走内存：读完之后才把它记成「缓冲里现在是这一块」，
+; 而中间隔着三次 ata_read —— 放在 r12 里的话，记下去的是 ata_read 留下的某个数，
+; 于是下一次查同一块时会以为缓冲里是别的块，白读一次（或者更坏：不读就用旧内容）。
+font_cur_block: dq 0
+; 要找的那个码点。放内存是因为 rdi 在「读块」那一段里要拿去装扇区号 ——
+; 第一版没想到这一层，于是块内比较拿的是最后一次 ata_read 的扇区号当码点，
+; 而那个数永远不等于要找的字。症状是「块读到了、条目也在、就是找不到」。
+font_want: dq 0
 ; 这一趟 ata_read 读哪一块盘：0 是主盘，0x10 是从盘（信箱盘）。
 ;
 ; 它平时是 0 —— 文件系统那一整套读的都是主盘，而它们是这条通道的绝大多数调用者。
