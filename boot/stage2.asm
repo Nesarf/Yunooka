@@ -1044,6 +1044,8 @@ long_entry:
     call run_glyph_desc_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
+    ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
+    call run_fill_sort_test
     ; 绝对时间：读一次、走两秒、再读一次，差必须是二。声明的截止要用它。
     call run_rtc_test
     ; 区块：给一个码点，说出它在哪一块 —— 字库分档要按区块切，这是那个前提。
@@ -5087,6 +5089,103 @@ run_fill_hits_test:
     call puts64
     mov rax, [fill_tri_n + 16]
     call put_num64
+    call put_nl64
+    ret
+
+; 填充器的第二段：把交点按 x 升序排好，原位。
+;
+; 入参 rdi = 数组（每个元素一个双精度），rsi = 个数。插入排序 —— 上限三十二个元素，
+; 一个平方算法在这里不是问题，而它的循环只有一层半，写错的机会比选择排序少。
+;
+; 比较用 ucomisd 加 jbe：无序（NaN）时 jbe 也成立，于是 NaN 会被当成「不大于」留在原处。
+; 这一支不会走到 —— 求交那边水平边被跳过，分母不为零，出不了 NaN —— 但一个不处理无序
+; 的实现会在某一天给出「排完还是乱的」这种最难查的症状。
+fill_sort:
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    mov r8, 1                       ; 从第二个元素起，前面那段已经是排好的
+.outer:
+    cmp r8, r13
+    jae .done
+    movsd xmm0, [r12 + r8 * 8]      ; 这个元素先拿出来，它要插到左边某处
+    mov r9, r8                      ; 空位从这里往左走
+.inner:
+    test r9, r9
+    jz .place
+    mov r10, r9
+    dec r10
+    movsd xmm1, [r12 + r10 * 8]
+    ucomisd xmm1, xmm0
+    jbe .place                      ; 左边那个不比它大：位置找到了
+    movsd [r12 + r9 * 8], xmm1      ; 否则把左边那个往右挪一格，空位左移
+    dec r9
+    jmp .inner
+.place:
+    movsd [r12 + r9 * 8], xmm0
+    inc r8
+    jmp .outer
+.done:
+    pop r13
+    pop r12
+    ret
+
+; 打四个整数（rdi = 缓冲），逗号分隔，最后一个后面没有逗号。
+;
+; 计数与基址都放内存：这一层里 put_num64 是否守着 callee-saved 我没有查过，
+; 而「没查过」在这个代码库里已经有过代价。
+print_four:
+    mov [fill_pbase], rdi
+    mov qword [fill_pi], 0
+.loop:
+    mov rax, [fill_pi]
+    cmp rax, 4
+    jae .done
+    mov rsi, [fill_pbase]
+    movsd xmm0, [rsi + rax * 8]
+    cvttsd2si rax, xmm0
+    call put_num64
+    inc qword [fill_pi]
+    mov rax, [fill_pi]
+    cmp rax, 4
+    jae .loop
+    mov rsi, line_claim_comma
+    call puts64
+    jmp .loop
+.done:
+    ret
+
+; 判据：锯齿形五边形的一条扫描线给出四个交点，而边序把它们排成严格逆序。
+;
+; 为什么不拿一个 7 2 9 4 的人造数组：那种数组只能证明「排序排得动数」，而这里要的
+; 是「排序接在求交后面」。顶点顺序反过来写，边序就给出 [350, 250, 150, 50] ——
+; 四个元素完全逆序，插入排序必须真的动三次，一个只交换头两个的实现过不了。
+;
+; 一行两段读数：in 是求交给的，out 是排序给的。两段一起看才说明「排的是这几个数」，
+; 只报 out 的话，一个把输入换成 50 150 250 350 常量数组的实现照样绿。
+run_fill_sort_test:
+    lea rdi, [fill_zig]
+    mov rsi, 5
+    mov rdx, 200
+    lea rcx, [fill_hits_out]
+    mov r8, 32
+    call fill_hits
+    mov [fill_zig_n], rax
+
+    mov rsi, line_fill_sort_in
+    call puts64
+    lea rdi, [fill_hits_out]
+    call print_four
+
+    lea rdi, [fill_hits_out]
+    mov rsi, 4
+    call fill_sort
+
+    mov rsi, line_fill_sort_out
+    call puts64
+    lea rdi, [fill_hits_out]
+    call print_four
     call put_nl64
     ret
 
@@ -19309,12 +19408,23 @@ claim_tmp:   times 8 dq 0
 fill_y:      dq 0
 fill_hits_out: times 32 dq 0
 fill_tri_n:  times 3 dq 0
+fill_zig_n:  dq 0
+fill_pbase:  dq 0
+fill_pi:     dq 0
 ; 三角形 (100,100) (300,100) (200,300)：一条水平底边、两条斜边。
 ; 点占八字节，低 32 位 x、高 32 位 y。
 fill_tri:
     dd 100, 100
     dd 300, 100
     dd 200, 300
+; 锯齿形五边形，顶点从左往右反过来写：边序给出的交点是严格逆序。
+; y=200 那一行与四条斜边各交一次，x 是 350、250、150、50（底边水平，不参与）。
+fill_zig:
+    dd 400, 100
+    dd 300, 300
+    dd 200, 100
+    dd 100, 300
+    dd 0, 100
 line_claim_ok: db "Yunooka: claim ok who=", 0
 line_claim_full: db "Yunooka: claim full ", 0
 line_claim_early: db "Yunooka: claim early full at ", 0
@@ -19333,6 +19443,8 @@ line_glyph_desc_miss: db "Yunooka: glyph desc missing", 13, 10, 0
 line_fill_y150: db "Yunooka: fill hits y150=", 0
 line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
+line_fill_sort_in: db "Yunooka: fill sort in=", 0
+line_fill_sort_out: db " out=", 0
 line_claim_denied: db "Yunooka: claim denied who=", 0
 line_claim_at: db " at ", 0
 line_claim_comma: db ",", 0
