@@ -1342,17 +1342,29 @@ run_font_draw_test:
     jz .miss
     mov r15, rax                   ; 位图地址
 
+    ; 清两块：这一档的字形是十六行高，而 clear_block 只清 8x8。
+    ; 只清上八行的话，下面那几点读回来的会是别的测试留在屏幕上的颜色 —— 第一次跑就是这样，
+    ; 第四点读到了 0x0F，而「该暗」那一点本来应当读到零。
     mov rdi, 40
     mov rsi, 40
-    xor dl, dl                     ; 抹成 0：后面读回来的暗才是真的暗
+    xor dl, dl
+    call clear_block
+    mov rdi, 40
+    mov rsi, 48
+    xor dl, dl
     call clear_block
 
     mov rdi, 40
     mov rsi, 40
     mov rdx, r15
     mov r8b, 0x2F
-    call draw_glyph
+    call draw_glyph16
 
+    ; 四个点，各自说一件事。'A' 的十六行是 0000 0000 1824 2442 427E 4242 4242 0000：
+    ;   (40,40) 行 0 是 0x00 —— 暗
+    ;   (43,44) 行 4 是 0x18，第 3 列 —— 亮
+    ;   (41,49) 行 9 是 0x7E，第 1 列 —— 亮，而它在第九行：只画上八行的实现过不了这一点
+    ;   (40,55) 行 15 是 0x00 —— 暗，而下半清过了
     mov rsi, line_font_draw
     call puts64
     mov rdi, 40
@@ -1363,6 +1375,18 @@ run_font_draw_test:
     call puts64
     mov rdi, 43
     mov rsi, 44
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 41
+    mov rsi, 49
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 40
+    mov rsi, 55
     call read_pixel
     call put_hex64
     call put_nl64
@@ -16199,7 +16223,14 @@ run_index_test:
 ; 全部寄存器都保存：调用者是 exec，它用 r12 指指令流、r13 数指令数，而这两个不在这里的
 ; 保存名单里 —— 也正因如此这一段不碰它们。draw_line 不保存 r12 到 r15（那是它的入参），
 ; 所以调用它之前要自己存，而这一段只碰通用寄存器。
-draw_glyph:
+; 铺一份位图。rdi = x，rsi = y，rdx = 位图，r8b = 颜色，r12 = 行数。
+;
+; 抽出来是因为两档字形只差这一个数：八行的那一档是固件内嵌字表（8x8），十六行的
+; 那一档是盘上的 Unifont（8x16）。其余每一句都相同，而复制一份的代价是以后改裁剪
+; 或者改帧缓冲布局时要改两处 —— 那正是这一份文件里已经踩过好几次的形状。
+;
+; 位图的读法两档一样：每字节一行，最高位在左边。所以「行数」是唯一的变量。
+draw_glyph_n:
     push rax
     push rbx
     push rcx
@@ -16209,9 +16240,10 @@ draw_glyph:
     push r9
     push r10
     push r11
-    xor r9, r9                     ; 行 0..7
+    push r12
+    xor r9, r9                     ; 行 0..r12-1
 .row:
-    cmp r9, 8
+    cmp r9, r12
     jae .done
     movzx r10, byte [rdx + r9]     ; 这一行的八个位
     xor r11, r11                   ; 列 0..7
@@ -16258,6 +16290,7 @@ draw_glyph:
     inc r9
     jmp .row
 .done:
+    pop r12
     pop r11
     pop r10
     pop r9
@@ -16267,6 +16300,26 @@ draw_glyph:
     pop rcx
     pop rbx
     pop rax
+    ret
+
+; 八行的那一档：固件内嵌字表每一个字形都是八个字节。
+draw_glyph:
+    push r12
+    mov r12, 8
+    call draw_glyph_n
+    pop r12
+    ret
+
+; 十六行的那一档：盘上 Unifont 的字形是十六个字节（八宽、十六高）。
+;
+; 为什么单独一个入口而不是给 draw_glyph 加一个参数：调用它的有两处是包里的绘制指令，
+; 而指令流里的参数是定死的 —— 加一个行数参数就要动指令编码。两个包装器各写死一个数，
+; 指令那一层一个字都不用改。
+draw_glyph16:
+    push r12
+    mov r12, 16
+    call draw_glyph_n
+    pop r12
     ret
 
 ; 把一行字铺到帧缓冲。入参：rdi = x，rsi = y，rdx = 以 0 结尾的字符串，r8b = 颜色。
