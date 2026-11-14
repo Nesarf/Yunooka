@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 179
+stage2_sectors equ 180
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -855,6 +855,8 @@ long_entry:
     ; 只验串得对不对，而串错了几乎总是下面某一层的意思，不是这一段的。
     call run_pt_verify_test
     call run_ata_test
+    ; 连着读八次：按块加载的前提是「ATA 能反复读」，而一次成功证明不了那件事。
+    call run_ata_multi_test
     call run_fs_test
     ; 第二个包（docs/myon.hmtn）必须排在那些写操作之前。
     ;
@@ -9295,6 +9297,60 @@ ata_differ:
 ata_fail:
     mov rsi, line_ata_fail
     call puts64
+    ret
+
+; 运行时的多次读：连续读八个扇区，每一个都与预读区里那份逐字节比。
+;
+; 为什么这一条要紧：字库要是全量就是十二兆，而预读窗口只有五十几个扇区 ——
+; 「按块加载」意味着要在一个循环里反复调 ata_read。而 ata_read 自己那一版注释写着
+; 「虚拟机的 IDE 在连续调用的第三、第四次上会偶发地不理人」。一次成功证明不了
+; 连着成功，所以这一条连着读八次，每一次都要对。
+;
+; 比的对手是预读区里的同一号扇区：那是 BIOS 读进来的，与 ATA 走两条完全不同的路。
+; 两边给出同样的字节，才说明 ATA 那一路在这一刻是准的 —— 而「读出来了」本身
+; 说明不了任何事，读错一个扇区也会读出一个结果。
+run_ata_multi_test:
+    mov rdi, 512
+    call alloc64
+    mov [ata_buf], rax
+    xor r12, r12                   ; 第几个
+.loop:
+    cmp r12, 8
+    jae .all_ok
+    mov rdi, 1024
+    add rdi, r12                   ; LBA = 1024 + 第几个
+    mov rsi, [ata_buf]
+    call ata_read
+    jc .fail
+    mov rsi, [ata_buf]
+    mov rdi, r12
+    shl rdi, 9                     ; 第几个 * 512
+    add rdi, [fs_base]             ; 预读区起址
+    mov rcx, 512
+    repe cmpsb
+    jne .differ
+    inc r12
+    jmp .loop
+.all_ok:
+    mov rsi, line_ata_multi
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
+    ret
+.differ:
+    mov rsi, line_ata_multi_differ
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
+    ret
+.fail:
+    mov rsi, line_ata_multi_fail
+    call puts64
+    mov rax, r12
+    call put_num64
+    call put_nl64
     ret
 
 ; ======================================================================
@@ -18376,6 +18432,9 @@ line_miss_fn: db "Yunooka: no such function", 13, 10, 0
 line_miss_frame: db "Yunooka: frames exhausted", 13, 10, 0
 line_notail: db "Yunooka: notail pc ", 0
 line_ata_same: db "Yunooka: ata same 512", 13, 10, 0
+line_ata_multi: db "Yunooka: ata multi ", 0
+line_ata_multi_differ: db "Yunooka: ata multi differ at ", 0
+line_ata_multi_fail: db "Yunooka: ata multi read failed at ", 0
 line_ata_differ: db "Yunooka: ata differ at ", 0
 line_ata_fail: db "Yunooka: ata read failed", 13, 10, 0
 line_fs_ok: db "Yunooka: fs ok v", 0
