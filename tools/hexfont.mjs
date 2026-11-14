@@ -7,15 +7,20 @@
 // 盘上格式：
 //
 //   0   魔数 YUNOFONT（八字节）
-//   8   u16 版本
-//   10  u16 留白
+//   8   u32 版本
 //   12  u32 条目数
-//   16  条目：每 20 字节 —— u32 码点，然后十六字节位图（八行，每行两字节）
+//   16  条目：每 20 字节 —— u32 码点，然后十六字节位图
+//
+// 那十六字节是「十六行、每行一字节」—— 八像素宽、十六像素高。这一条从前写的是
+// 「八行、每行两字节」：同一个大小换一种切法，读起来也自洽，而画出来的字完全不同。
+// 接 Unifont 时以它的为准 —— 它的 .hex 每行三十二个十六进制字符就是十六行、每行一字节。
+// 基本平面另外四万多个字形是十六宽（每行两字节），那要另定布局，这一版不收。
 //
 // 没有按码点排序的要求，但写出来的顺序照 .hex 的读入顺序 —— 排序是查找层的事，不是
 // 存储层的事。
 
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
 export function 解析(text) {
   const 条 = [];
@@ -96,7 +101,14 @@ if (process.argv[1] && process.argv[1].endsWith("hexfont.mjs")) {
 //
 // 这一步先于「接真的 Unifont」—— 它验的是管道而不是数据。先有两条假字形能一路走成
 // 一个盘上的文件，再接十二兆的真数据；反过来做的话，一个格式错误会藏在几万条里。
-if (process.argv[2] && process.argv[3] && !process.argv[2].endsWith("hexfont.mjs")) {
+// 只有直接执行这个文件时才跑这一段。
+//
+// 原先的守卫是「第二个参数不以 hexfont.mjs 结尾」—— 而 build.mjs import 它的时候，
+// argv 是 build 自己的参数，那个条件为真，于是构建一启动就拿 --seed 当输入路径去解析，
+// 报一句「这一行没有冒号」。判据应当是「这个文件是不是被直接启动的那一个」。
+const 是主模块 = process.argv[1] !== undefined
+  && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (是主模块 && process.argv[2] && process.argv[3]) {
   const 入 = fs.readFileSync(process.argv[3], "utf8");
   const 条 = 解析(入);
   const 包 = 打包(条);

@@ -225,7 +225,7 @@ stage2:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 41       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 44       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1211,6 +1211,40 @@ run_block_test:
     call put_nl64
     ret
 
+; 按码点取字形位图的地址。rdi = 码点，rsi = 字库基址。
+; 出 rax = 那十六字节位图的地址，0 = 没找到。
+;
+; 为什么要有它：条目在文件里是按码点顺序摆的，而「第 N 条是什么」不该由调用者算 ——
+; 那个算法要同时知道第一条的码点与每条的大小，这两件事一改它就得跟着改，而它散在
+; 调用点里就没人管。索引层自己回答「这个码点在哪」，存储层只管摆。
+;
+; 线性扫：九十五个条目，一次二十字节的比较，比「先猜再对」便宜，也比「要求排好序
+; 再二分」少一个约定。等字库涨到几万条时再谈二分，那时它会是一个独立的问题。
+font_glyph_of:
+    push rbx
+    push rdx
+    mov ebx, [rsi + 12]            ; 条目数
+    xor edx, edx                   ; 从第一条起
+.scan:
+    test ebx, ebx
+    jz .none
+    mov eax, [rsi + rdx + 16]      ; 这一条的码点
+    cmp rax, rdi
+    je .hit
+    add rdx, 20
+    dec ebx
+    jmp .scan
+.hit:
+    lea rax, [rsi + rdx + 20]      ; 越过码点那四字节，就是位图
+    pop rdx
+    pop rbx
+    ret
+.none:
+    xor eax, eax
+    pop rdx
+    pop rbx
+    ret
+
 ; 字库：按名字找到、魔数对、结构读得懂。
 ;
 ; 这一格与前面那些「从盘上读一份东西」的测试形状不同：它读的是格式，不是内容。
@@ -1252,11 +1286,23 @@ run_font_test:
     call put_num64
     call put_nl64
 
+    ; 三、一个能画的字形：按码点查出它的位置，再把码点从盘上读回来。
+    ;     读回来才是判据 —— 传进去的 'A' 不算数。
+    mov rdi, 'A'
+    mov rsi, r13
+    call font_glyph_of
+    test rax, rax
+    jz .noglyph
+    mov r15, rax                   ; 位图地址先收好：puts64 会毁 rax
     mov rsi, line_font_cp
     call puts64
-    mov eax, [r13 + 16]
+    mov eax, [r15 - 4]             ; 位图前面那四字节就是它的码点
     call put_hex64
     call put_nl64
+    ret
+.noglyph:
+    mov rsi, line_font_noglyph
+    call puts64
     ret
 .bad:
     mov rsi, line_font_bad
@@ -1286,6 +1332,15 @@ run_font_draw_test:
     test rax, rax
     jz .miss
     mov r14, [last_addr]           ; 基址要先收好：clear_block 与 draw_glyph 都会用寄存器
+    ; 画 'A' 而不是「第一条」。条目顺序是存储层的事，而这一条要证明的是「按码点找得到、
+    ; 画出来是它」；第一个条目现在是空格（U+0020，全零），画它是一块空，那样
+    ; 「什么都没画」与「画对了」分不开。
+    mov rdi, 'A'
+    mov rsi, r14
+    call font_glyph_of
+    test rax, rax
+    jz .miss
+    mov r15, rax                   ; 位图地址
 
     mov rdi, 40
     mov rsi, 40
@@ -1294,7 +1349,7 @@ run_font_draw_test:
 
     mov rdi, 40
     mov rsi, 40
-    lea rdx, [r14 + 20]            ; 第一个条目的位图：条目在 16，码点占四字节
+    mov rdx, r15
     mov r8b, 0x2F
     call draw_glyph
 
@@ -1306,7 +1361,7 @@ run_font_draw_test:
     call put_hex64
     mov rsi, line_space
     call puts64
-    mov rdi, 44
+    mov rdi, 43
     mov rsi, 44
     call read_pixel
     call put_hex64
@@ -19176,6 +19231,7 @@ line_font_sec: db "Yunooka: font sec=", 0
 line_font_len: db " len=", 0
 line_font_magic: db "Yunooka: font magic ok len=", 0
 line_font_cp: db "Yunooka: font cp ", 0
+line_font_noglyph: db "Yunooka: font glyph not found", 13, 10, 0
 line_font_draw: db "Yunooka: font draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
 line_font_miss: db "Yunooka: font not found", 13, 10, 0
