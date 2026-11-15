@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 228
+stage2_sectors equ 230
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 54       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 56       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -974,6 +974,8 @@ long_entry:
     call run_prog_edit_test
     ; 包连按三次键：光标作为状态，跨三次改保持。
     call run_prog_keys_test
+    ; 包把光标画出来，位置由 textw 算：宽度是数据，光标得跟着它走。
+    call run_prog_cursor_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -2616,6 +2618,70 @@ exec:
     call push_val
     inc rbx
     jmp .loop
+
+; textw：一个参数，返回这个串画出来有多宽（像素）。一个码点占八列还是十六列。
+;
+; 编辑器要光标，而光标的位置由「前面那些字一共多宽」决定 —— 一个只会按八列乘字数的实现
+; 在第一个假名之后就错了，而错误的样子是「光标跑进字里」，不是崩溃。
+;
+; 判定与 draw_one 里那一份是同一套规则，写在两处。并成一个会逼 draw_one 先算宽度再画，
+; 而 draw_one 那一段已经被四条判据盯着（字形、包写字、宿主文本口、utf16）；这里只要数。
+; 代价是两处规则要一起改 —— 而这一条判据压的正是「两处对不上」：它把 textw 算出来的宽度
+; 当坐标画一个光标，再读那个像素；只按八列算的实现会把光标画在字的中间，读数是零。
+.op_textw:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov [tw_p], rdx
+    mov rsi, [tw_p]
+    movzx eax, word [rsi]
+    mov [tw_n], rax
+    mov qword [tw_i], 0
+    mov qword [tw_w], 0
+.tw_loop:
+    mov rax, [tw_i]
+    cmp rax, [tw_n]
+    jae .tw_done
+    mov rsi, [tw_p]
+    movzx rdi, word [rsi + 2 + rax * 2]
+    call .tw_one                   ; 循环变量全在内存：它要查字库，而查字库要读盘
+    add [tw_w], rax
+    inc qword [tw_i]
+    jmp .tw_loop
+.tw_done:
+    mov rax, [tw_w]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov rax, 1                      ; 数
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 一个码点占几列。rdi = 码点，出 rax。
+;
+; 规矩与 draw_one 一样：内嵌表覆盖的那些一律八列（那几张表都是八乘八）；其余的查位图字库，
+; 查到就从条目头上读宽度，查不到也按八列算（draw_one 查不到时同样默认八列）。四条小节线
+; 在 BMP 之外，而内嵌表里有它们 —— 所以那一段的判断要用整只寄存器，与 draw_one 里那句
+; 「必须排在所有 ax 比较之前」是同一个理由。
+.tw_one:
+    cmp rdi, 0x1D100
+    jb .tw_bmp
+    cmp rdi, 0x1D103
+    jbe .tw_8
+.tw_bmp:
+    cmp rdi, 0x20
+    jb .tw_font
+    cmp rdi, 0x7E
+    ja .tw_font
+.tw_8:
+    mov rax, 8
+    ret
+.tw_font:
+    call font_glyph_of
+    test rax, rax
+    jz .tw_8
+    movzx eax, byte [rax - 1]
+    ret
 
 .op_write:
     cmp r14, 1
@@ -8999,6 +9065,90 @@ run_prog_keys_test:
     ret
 .missing:
     mov rsi, line_progkeys_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包把光标画出来，而位置由 textw 算
+; ======================================================================
+;
+; 到上一格为止，光标只是一个数 —— 「第三个字符之后」。而一个编辑器要让人看见它，于是它得
+; 变成一个像素坐标，而那个坐标由「前面那些字一共多宽」决定。字有八宽与十六宽两种，所以在
+; 第一个假名之后，按八列乘字数的实现就把光标画进字里去了。
+;
+; 这一格的做法是把两个世界接上：包先用 text（真画）铺一行「あい」，再用 textw（只数）
+; 量出它多宽、在 40 + 宽 的地方画一个两像素宽的光标。判据读两个点 —— 光标该在的那一列
+; 与它左边一列。只读第一个点的话，一个把光标永远画在最右边的实现照样能过；两个一起，
+; 「宽度算对了」才成立。
+;
+; 光标在 y=90、字形在 y=120：两片不重叠，所以那两个点说的是宽度，不是字形。
+run_prog_cursor_test:
+    mov rdi, 40
+    mov rsi, 90
+    mov rdx, 40
+    mov rcx, 20
+    xor r8, r8
+    call clear_rect
+    mov rdi, 40
+    mov rsi, 120
+    mov rdx, 32
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .miss
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_cursor
+    mov r8, 6
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .miss
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progcursor
+    call puts64
+    mov rdi, 73
+    mov rsi, 90
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 69
+    mov rsi, 90
+    call read_pixel
+    call put_hex64
+    jmp put_nl64
+.miss:
+    mov rsi, line_progcursor_bad
     call puts64
     ret
 
@@ -21558,6 +21708,10 @@ si_n: dq 0
 si_dst: dq 0
 si_save: dq 0
 si_orig: dq 0
+tw_p: dq 0
+tw_n: dq 0
+tw_i: dq 0
+tw_w: dq 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
@@ -21666,6 +21820,7 @@ bi_name_remove: dw 0x0072, 0x0065, 0x006D, 0x006F, 0x0076, 0x0065
 bi_name_strins: dw 0x0073, 0x0074, 0x0072, 0x0069, 0x006E, 0x0073
 bi_name_strdel: dw 0x0073, 0x0074, 0x0072, 0x0064, 0x0065, 0x006C
 bi_name_strsub: dw 0x0073, 0x0074, 0x0072, 0x0073, 0x0075, 0x0062
+bi_name_textw: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x0077
 builtin_table:
     dq 3
     dq bi_name_len
@@ -21724,6 +21879,9 @@ builtin_table:
     dq 6
     dq bi_name_strsub
     dq exec.op_strsub
+    dq 5
+    dq bi_name_textw
+    dq exec.op_textw
     dq 0
     dq 0
     dq 0
@@ -22065,6 +22223,9 @@ name_ins: dw 0x0069, 0x006E, 0x0073
 name_cut: dw 0x0063, 0x0075, 0x0074
 name_edit: dw 0x0065, 0x0064, 0x0069, 0x0074
 name_keys: dw 0x006B, 0x0065, 0x0079, 0x0073
+name_cursor: dw 0x0063, 0x0075, 0x0072, 0x0073, 0x006F, 0x0072
+line_progcursor: db "Yunooka: progcur ", 0
+line_progcursor_bad: db "Yunooka: progcur missing", 0
 line_progedit: db "Yunooka: prog edit -> ", 0
 line_progedit_bad: db "Yunooka: prog edit missing", 0
 line_progkeys: db "Yunooka: prog keys -> ", 0
