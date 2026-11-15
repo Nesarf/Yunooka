@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 53       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 59       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1363,7 +1363,9 @@ font_glyph_of:
     push r15
     mov [font_want], rdi           ; 码点先落内存：下面读块时 rdi 要装扇区号
     mov rbx, [font_head]
-    mov rcx, [rbx + 20]
+    mov ecx, [rbx + 20]            ; 三十二位读，不是六十四位：表长是 u32，紧跟它的是
+    ; 块表第一项的首码点 —— 读八个字节会把那两个数拼成一个，块数于是变成天文数字。
+    ; 前四个字形靠「首码点大于目标就早退」侥幸躲过，第五个正好卡到块 3 的首码点。
     shr rcx, 4                     ; 块数（每项十六字节）
     xor r13, r13                   ; 表偏移
     xor r15, r15                   ; 正在看第几块
@@ -1423,6 +1425,11 @@ font_glyph_of:
     mov rax, [font_cur_block]
     mov [font_block_no], rax
 .have:
+    ; 条目数不该超过一块的容量（64）：块是按六十条切出来的。超过了就说明块表读坏了，
+    ; 而继续线性走会越过 4 KB 的块缓冲、踩进页表没映射的地方 —— 那正是异常 14 的来源。
+    ; 所以这里既打印也拦：拦住的是一次崩溃，打印出来的是它为什么坏。
+    cmp qword [font_cur_entries], 64
+    ja .none
     mov rsi, [font_block]
     mov rcx, [font_cur_entries]
 .find:
@@ -21723,7 +21730,6 @@ line_font_cp: db "Yunooka: font cp ", 0
 line_font_noglyph: db "Yunooka: font glyph not found", 13, 10, 0
 line_font_wide: db "Yunooka: font wide ", 0
 line_font_readfail: db "Yunooka: font block read failed blk=", 0
-line_font_dbg: db "Yunooka: font find blk=", 0
 line_font_draw: db "Yunooka: font draw ", 0
 line_font_wide_draw: db "Yunooka: font wide draw ", 0
 line_font_bad: db "Yunooka: font magic bad", 13, 10, 0
