@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 206
+stage2_sectors equ 210
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4998,12 +4998,15 @@ run_glyph_desc_test:
 ;      rdx = 顶点数组（每点八字节：低 32 位 x、高 32 位 y），rcx = 能放几个
 ; 返回 rax = 顶点数；-1 表示放不下。超限不填 —— 与填充器同一条规则。
 ;
-; 只认 M / L / Z 与十进制数，遇 Z 或行尾停，空白与逗号跳过。C 与它后面那六个数字被
-; 逐个跳过但不收顶点：曲线要先细分成折线才能填，而细分是下一格的事。所以这个例程收的
-; 是「能填的那一部分」，返回值与判据一起把这件事说清楚。
+; 只认 M / L / C 与十进制数，遇行尾停，空白与逗号跳过。Z 只跳过而不结束 —— 一段描述里
+; 可以有好几个环（「あ」的外围与中间那块空处合起来是二十几个小环），而填充器按奇偶规则
+; 填，多个环叠在一起正好给出「外圈减内圈」。
 ;
-; 顶点是整数：fill_poly 吃整数坐标。字形描述那一千单位空间里可以有小数，而把一千单位
-; 缩放成十六像素是后来的事 —— 这一格只把文字变成点。
+; 曲线（C）在这里就被细分成折线：六个数字是两个控制点与终点，起点是最后收的那个顶点。
+; 于是描述到这里已经变成一条能填的多边形，后面的缩放与填充不必知道曲线存在过。
+;
+; 顶点是整数：fill_poly 吃整数坐标。描述的空间是一千零二十四单位（见 trace.mjs 那一节的
+; 理由：它要能被十六整除），而把那个空间缩放到十六像素是缩放那一段的事。
 glyph_path:
     mov [gp_p], rdi
     mov [gp_left], rsi
@@ -5024,7 +5027,7 @@ glyph_path:
     cmp ax, 13
     je .gp_done
     cmp ax, 'Z'
-    je .gp_done
+    je .gp_skip                     ; Z 只跳过，不结束：一段描述里可以有好几个环
     cmp ax, 'M'
     je .gp_vert
     cmp ax, 'L'
@@ -5218,7 +5221,7 @@ run_glyph_path_test:
     mov rsi, r12
     sub rsi, r13
     lea rdx, [glyph_verts]
-    mov rcx, 16
+    mov rcx, 256
     call glyph_path
     mov [gp_test_n], rax
 
@@ -5438,7 +5441,7 @@ run_glyph_path_curve_test:
     mov rsi, r12
     sub rsi, r13
     lea rdx, [glyph_verts]
-    mov rcx, 16
+    mov rcx, 256
     call glyph_path
     mov [gp_test_n], rax
 
@@ -5502,7 +5505,7 @@ glyph_scale:
     mov [gs_n], rsi
     mov [gs_dst], rdx
     cvtsi2sd xmm2, rcx
-    divsd xmm2, [const_1000]        ; n / 1000，一步算好，循环里不再除
+    divsd xmm2, [const_upm]         ; n / 1024，一步算好，循环里不再除
     mov qword [gs_i], 0
 .gs_loop:
     mov rcx, [gs_i]
@@ -20318,7 +20321,7 @@ gp_y:        dq 0
 gp_k:        dq 0
 gp_test_n:   dq 0
 curve_six:   times 6 dq 0
-glyph_verts: times 16 dq 0
+glyph_verts: times 256 dq 0
 cv_out:      dq 0
 cv_n:        dq 0
 cv_i:        dq 0
@@ -20338,9 +20341,9 @@ curve_demo:
 ; 而不是「某个字符的数据对不对」，用自己造的形状才能把后者排除掉。
 scale_demo:
     dd 0, 0
-    dd 1000, 0
-    dd 1000, 500
-    dd 0, 500
+    dd 1024, 0
+    dd 1024, 512
+    dd 0, 512
 scale_verts: times 8 dq 0
 gs_src:      dq 0
 gs_n:        dq 0
@@ -21665,7 +21668,7 @@ const_1e6: dq 0x412E848000000000
 const_half: dq 0x3FE0000000000000
 const_one: dq 0x3FF0000000000000
 const_three: dq 0x4008000000000000
-const_1000: dq 0x408F400000000000
+const_upm:  dq 0x4090000000000000
 const_signmask: dq 0x8000000000000000
 math_sum: dq 0
 
