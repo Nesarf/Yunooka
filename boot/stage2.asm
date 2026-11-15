@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 230
+stage2_sectors equ 231
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1087,6 +1087,8 @@ long_entry:
     call run_event_line_test
     ; 未登记被拒：同一个键，源在清单里就放行、不在就留一行拒绝。
     call run_event_reject_test
+    ; 一次按键从信箱来：包接住它、插进缓冲区、光标前进。
+    call run_prog_type2_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -2684,6 +2686,34 @@ exec:
     jz .tw_8
     movzx eax, byte [rax - 1]
     ret
+
+; nextkey：零参，返回信箱里下一条按键 —— 一个单码元的串，没有新的就是空串。
+;
+; 这是「运行时输入」在包这一侧的第一个口子。到这一格为止，包能读到的外部文本只有 readline
+; 那一行，而那一行是宿主在启动之前放好的 —— 一整个进程里它不会变。信箱不一样：它由客人机
+; 在运行时一块一块读出来，每读一条队头就走一格，所以第二条与第一条是不同的字节。
+;
+; 形状选「单码元的串」而不是「一个数」：包拿它去 strins，与 readline 那条路完全同形，
+; 于是「一次按键」不需要任何新的拼接逻辑。把键码留给包自己解释是下一层的事（输入法那一层），
+; 这一层只负责把信箱里那一格原样交出去。
+.op_nextkey:
+    cmp r14, 0
+    jne .builtin_unknown
+    call mbox_poll
+    lea rdi, [nk_buf]
+    test rax, rax
+    jz .nk_empty
+    mov [rdi], word 1               ; 一个码元
+    mov [rdi + 2], ax
+    jmp .nk_out
+.nk_empty:
+    mov [rdi], word 0
+.nk_out:
+    mov rax, 2                      ; 串
+    mov rdx, rdi
+    call push_val
+    inc rbx
+    jmp .loop
 
 .op_write:
     cmp r14, 1
@@ -9206,6 +9236,68 @@ run_prog_press_test:
     ret
 .missing:
     mov rsi, line_progpress_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包里的一次按键来自信箱
+; ======================================================================
+;
+; press 那一格的字符来自 readline —— 宿主在启动之前放好的那一行，一整个进程里它不会变。
+; 这一格换掉那个来源：nextkey 从信箱里取出下一条按键，形状是一个单码元的串，于是它走的
+; 是与 readline 完全同一条路（strins 把它插进光标处）。
+;
+; 阅读顺序对「为什么这一条不是 readline」是关键：信箱由客人机在运行时一块一块读，每读一条
+; 队头就走一格 —— 所以第二条与第一条是不同的字节，而 readline 那一行从头到尾是同一份。
+;
+; 队头与基准都退到「第一条消息还没被读过」的位置上：队头回到第 4 个扇区，而基准退成 1
+; （那一条的序列号是 2）。于是包里读到的就是第 4 扇区上那一条，键码 0x4D。
+;
+; 两条都要摆。只摆队头不够 —— mbox_poll 认「新」靠的是基准，不是队头；而只靠「加一条
+; 新消息」也不行：多出来的那一条会让前面那条移窗判据在 wait_arrow 里多等一轮，而它的
+; 读数因此被推到消息行之后，判据的正则就找不到了。所以这一格不改变盘上的布局，只把
+; 自己摆回开头重读一次 —— 那不是作弊，是这一层早就有的做法（同级那一格也自己安排队头）。
+run_prog_type2_test:
+    mov qword [mbox_head], 4
+    mov qword [mbox_serial0], 1
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_type2
+    mov r8, 5
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progtype2
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progtype2_bad
     call puts64
     ret
 
@@ -21769,6 +21861,7 @@ tw_p: dq 0
 tw_n: dq 0
 tw_i: dq 0
 tw_w: dq 0
+nk_buf: dw 0, 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
@@ -21878,6 +21971,7 @@ bi_name_strins: dw 0x0073, 0x0074, 0x0072, 0x0069, 0x006E, 0x0073
 bi_name_strdel: dw 0x0073, 0x0074, 0x0072, 0x0064, 0x0065, 0x006C
 bi_name_strsub: dw 0x0073, 0x0074, 0x0072, 0x0073, 0x0075, 0x0062
 bi_name_textw: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x0077
+bi_name_nextkey: dw 0x006E, 0x0065, 0x0078, 0x0074, 0x006B, 0x0065, 0x0079
 builtin_table:
     dq 3
     dq bi_name_len
@@ -21939,6 +22033,9 @@ builtin_table:
     dq 5
     dq bi_name_textw
     dq exec.op_textw
+    dq 7
+    dq bi_name_nextkey
+    dq exec.op_nextkey
     dq 0
     dq 0
     dq 0
@@ -22282,6 +22379,9 @@ name_edit: dw 0x0065, 0x0064, 0x0069, 0x0074
 name_keys: dw 0x006B, 0x0065, 0x0079, 0x0073
 name_cursor: dw 0x0063, 0x0075, 0x0072, 0x0073, 0x006F, 0x0072
 name_press: dw 0x0070, 0x0072, 0x0065, 0x0073, 0x0073
+name_type2: dw 0x0074, 0x0079, 0x0070, 0x0065, 0x0032
+line_progtype2: db "Yunooka: prog type2 -> ", 0
+line_progtype2_bad: db "Yunooka: prog type2 missing", 0
 line_progpress: db "Yunooka: prog press -> ", 0
 line_progpress_bad: db "Yunooka: prog press missing", 0
 line_progcursor: db "Yunooka: progcur ", 0
