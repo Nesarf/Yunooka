@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 231
+stage2_sectors equ 232
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 56       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 58       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1089,6 +1089,10 @@ long_entry:
     call run_event_reject_test
     ; 一次按键从信箱来：包接住它、插进缓冲区、光标前进。
     call run_prog_type2_test
+    ; 一份多行的文件铺到屏幕上：换行与行距第一次被一份真文件压过。
+    call run_prog_mline_test
+    ; 同一份文件只量长度，不画。
+    call run_prog_mlen_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -8594,11 +8598,11 @@ run_prog_text_test:
     xor dl, dl
     call clear_block
     mov rdi, 40
-    mov rsi, 130
+    mov rsi, 136
     xor dl, dl
     call clear_block
     mov rdi, 40
-    mov rsi, 140
+    mov rsi, 152
     xor dl, dl
     call clear_block
 
@@ -8638,13 +8642,13 @@ run_prog_text_test:
     mov rsi, line_space
     call puts64
     mov rdi, 42
-    mov rsi, 130
+    mov rsi, 136
     call read_pixel
     call put_hex64
     mov rsi, line_space
     call puts64
     mov rdi, 42
-    mov rsi, 140
+    mov rsi, 152
     call read_pixel
     call put_hex64
     jmp put_nl64
@@ -9298,6 +9302,158 @@ run_prog_type2_test:
     ret
 .missing:
     mov rsi, line_progtype2_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包把一份多行的文件铺到屏幕上
+; ======================================================================
+;
+; 到这一格为止，包里画过的串都是单行 —— 而盘上每一份文本都带换行，编辑器打开的第一份文件
+; 也一定不止一行。draw_utf16 认 0x0A、行距十像素，而那条路从来没有被一份真文件压过：以前
+; 那些串的换行要么在常量里（textline 那个 "O\nK"），要么根本没有。
+;
+; math.txt 是四行、UTF-16、一百一十八字节（五十九个码元），于是这一格同时压三件事：slurp
+; 按码元读、换行真的被认、行距是十。
+;
+; 判据读五段与一个长度：四段各非零（四行都画了）、第五段是零（没有第五行）、长度五十九。
+; 只读「有几段非零」的话，一个把换行当普通字符吃掉的实现会让第一行变长、后面三行变空 ——
+; 那仍然是一段非零，所以段数必须按固定的十像素切开数，不能按「有内容的地方」找。
+run_prog_mline_test:
+    mov rdi, 16
+    mov rsi, 16
+    mov rdx, 300
+    mov rcx, 96
+    xor r8, r8
+    call clear_rect
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_mline
+    mov r8, 5
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+.print:
+    mov rsi, line_progml
+    call puts64
+    ; 五段按固定的十像素切开数：第 0 段是 y=16..25，第 1 段是 26..35，依此类推。切法固定
+    ; 是这一格的关键 —— 一个把换行当普通字符吃掉的实现会让第一行变长、后三行变空，而
+    ; 「按有内容的地方找段」的写法照样数得出四段非零。
+    mov qword [ml_b], 0
+.ml_again:
+    mov rax, [ml_b]
+    cmp rax, 5
+    jae .ml_len
+    mov qword [ml_n], 0
+    mov qword [ml_row], 0
+.ml_row2:
+    mov rax, [ml_row]
+    cmp rax, 16
+    jae .ml_seg2_done
+    mov qword [ml_col], 0
+.ml_col2:
+    mov rax, [ml_col]
+    cmp rax, 300
+    jae .ml_next_row2
+    mov rdi, 16
+    add rdi, rax
+    mov rsi, [ml_b]
+    imul rsi, rsi, 16
+    add rsi, [ml_row]
+    add rsi, 16
+    call read_pixel
+    test rax, rax
+    jz .ml_next_col2
+    inc qword [ml_n]
+.ml_next_col2:
+    inc qword [ml_col]
+    jmp .ml_col2
+.ml_next_row2:
+    inc qword [ml_row]
+    jmp .ml_row2
+.ml_seg2_done:
+    mov rax, [ml_n]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    inc qword [ml_b]
+    jmp .ml_again
+.ml_len:
+    mov rax, r15
+    call put_num64
+    jmp put_nl64
+.missing:
+    mov rsi, line_progml_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包只量一份文件多长，不画
+; ======================================================================
+;
+; 上一格把「画」与「量」写在同一串里，而两者给的数对不上：屏幕上四行都在，返回的长度是
+; 一。两条读数矛盾时先问「它们量的是不是同一个东西」—— 这一条就是那个问法：同一个 slurp、
+; 同一步 len，只是不与 text 挤在一条栈上。它给 59（按字节读会给 118），而上一格只管画。
+run_prog_mlen_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_mlen
+    mov r8, 4
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progmlen
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progmlen_bad
     call puts64
     ret
 
@@ -18614,10 +18770,10 @@ run_upper_test:
 ; 判据读四个点：
 ;   (10,20) 是 H 顶边最左列，该暗
 ;   (11,20) 是它右边一位，该亮
-;   (12,30) 是第二行 0 顶边的中段，该亮 —— 它落在 (10, 20 + 10) 上，证明换行真的发生了
-;   (12,37) 是第二行那个 0 的最后一行（行 7 也是 0x3C），该亮 —— 而它只在行距为十时
-;     才落在这个字里面：行距改成八，第二行在 y=28，y=37 已经在字外面，读出来是零
-; 所以前三点验「换行发生了」，第四点验「行距是十而不是八」。只读第二行顶部的话，
+;   (12,36) 是第二行 0 顶边的中段，该亮 —— 它落在 (10, 20 + 16) 上，证明换行真的发生了
+;   (12,43) 是第二行那个 0 的最后一行（行 7 也是 0x3C），该亮 —— 而它只在行距为十六时
+;     才落在这个字里面：行距改成十二，第二行在 y=32，y=43 已经在字外面，读出来是零
+; 所以前三点验「换行发生了」，第四点验「行距是十六而不是更小」。只读第二行顶部的话，
 ; 行距八与十都会被读到字，那一点就白算了。
 run_lines_test:
     mov rdi, 10
@@ -18625,7 +18781,7 @@ run_lines_test:
     xor dl, dl
     call clear_block
     mov rdi, 10
-    mov rsi, 30
+    mov rsi, 36
     xor dl, dl
     call clear_block
 
@@ -18650,13 +18806,13 @@ run_lines_test:
     mov rsi, line_space
     call puts64
     mov rdi, 12
-    mov rsi, 30
+    mov rsi, 36
     call read_pixel
     call put_hex64
     mov rsi, line_space
     call puts64
     mov rdi, 12
-    mov rsi, 37
+    mov rsi, 43
     call read_pixel
     call put_hex64
     jmp put_nl64
@@ -20271,7 +20427,7 @@ draw_lines:
     jmp .loop
 .newline:
     mov r11, r9                    ; 回到行首
-    add r10, 10                    ; 行距：字高八，空两行
+    add r10, 16                    ; 行距：与字库字形同高（十的时候十六行字形会压到下一行）
     inc rdx
     jmp .loop
 .done:
@@ -20333,7 +20489,8 @@ draw_utf16:
     jmp .loop
 .newline:
     mov r9, rbx                    ; 回到行首
-    add r10, 10                    ; 行距：字高八，空两行
+    add r10, 16                    ; 行距：与字库字形同高。写十的时候八行的内嵌表看着刚好，
+                                   ; 而十六行的字库字形会压到下一行上 —— math.txt 那一格才露出来
     add r11, 2
     dec ecx
     jmp .loop
@@ -22380,6 +22537,16 @@ name_keys: dw 0x006B, 0x0065, 0x0079, 0x0073
 name_cursor: dw 0x0063, 0x0075, 0x0072, 0x0073, 0x006F, 0x0072
 name_press: dw 0x0070, 0x0072, 0x0065, 0x0073, 0x0073
 name_type2: dw 0x0074, 0x0079, 0x0070, 0x0065, 0x0032
+name_mline: dw 0x006D, 0x006C, 0x0069, 0x006E, 0x0065
+name_mlen: dw 0x006D, 0x006C, 0x0065, 0x006E
+line_progmlen: db "Yunooka: progmlen ", 0
+line_progmlen_bad: db "Yunooka: progmlen missing", 0
+line_progml: db "Yunooka: progml ", 0
+line_progml_bad: db "Yunooka: progml missing", 0
+ml_b: dq 0
+ml_n: dq 0
+ml_row: dq 0
+ml_col: dq 0
 line_progtype2: db "Yunooka: prog type2 -> ", 0
 line_progtype2_bad: db "Yunooka: prog type2 missing", 0
 line_progpress: db "Yunooka: prog press -> ", 0
