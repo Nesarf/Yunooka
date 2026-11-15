@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 203
+stage2_sectors equ 204
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1046,6 +1046,8 @@ long_entry:
     call run_glyph_path_test
     ; 曲线细分：八段、中点是算出来的、终点就是 P3。
     call run_glyph_curve_test
+    ; 缩放：一千单位的下半方块变成十六像素，亮下面八行。
+    call run_glyph_scale_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5275,6 +5277,153 @@ run_glyph_curve_test:
     lea rdi, [glyph_verts]
     movsxd rax, dword [rdi + 7 * 8 + 4]
     call put_num64
+    call put_nl64
+    ret
+
+; 缩放：把一千单位空间里的顶点数组变成 n 像素的顶点数组。
+;
+; 入参 rdi = 源顶点数组（每点八字节），rsi = 顶点数
+;      rdx = 目标顶点数组，rcx = 目标边长（像素）
+; 返回 rax = 顶点数（等于 rsi）。
+;
+; px = round(x * n / 1000)
+; py = round((1000 - y) * n / 1000)
+;
+; 那个减法就是两个世界的全部差别：字形描述跟 PostScript 一样 y 向上，帧缓冲的 y 向下。
+; 它写错的症状是「字形上下颠倒」—— 一眼能看见，但得先看得见；所以判据要读顶行与底行，
+; 不能只读「亮了八行」，因为颠倒之后照样是八行。
+;
+; 四舍五入放在这里，只放一次。曲线细分那边是截断 —— 两处各舍一次，误差会叠起来。
+glyph_scale:
+    mov [gs_src], rdi
+    mov [gs_n], rsi
+    mov [gs_dst], rdx
+    cvtsi2sd xmm2, rcx
+    divsd xmm2, [const_1000]        ; n / 1000，一步算好，循环里不再除
+    mov qword [gs_i], 0
+.gs_loop:
+    mov rcx, [gs_i]
+    cmp rcx, [gs_n]
+    jae .gs_done
+    mov rdi, [gs_src]
+    movsxd rax, dword [rdi + rcx * 8]
+    cvtsi2sd xmm0, rax
+    mulsd xmm0, xmm2
+    addsd xmm0, [const_half]
+    cvttsd2si rbx, xmm0
+    mov [gs_x], rbx
+    movsxd rax, dword [rdi + rcx * 8 + 4]
+    sub rax, 1000
+    neg rax                         ; 1000 - y
+    cvtsi2sd xmm0, rax
+    mulsd xmm0, xmm2
+    addsd xmm0, [const_half]
+    cvttsd2si rbx, xmm0
+    mov [gs_y], rbx
+    mov rcx, [gs_i]
+    mov rdi, [gs_dst]
+    mov rbx, [gs_x]
+    mov [rdi + rcx * 8], ebx
+    mov rbx, [gs_y]
+    mov [rdi + rcx * 8 + 4], ebx
+    inc qword [gs_i]
+    jmp .gs_loop
+.gs_done:
+    mov rax, [gs_n]
+    ret
+
+; 判据：一千单位的下半方块缩放到十六像素 —— 亮八行、一百二十八个像素、顶行暗、底行两侧亮。
+;
+; 描述 (0,0)-(1000,0)-(1000,500)-(0,500) 是「下半」，缩放之后 py 落在 8 到 16，亮的应该是
+; 下面八行。一个没翻转 y 的实现亮的是上面八行，而它同样报「八行」—— 这就是为什么这一格
+; 必须读顶行与底行：行数只说得清「填了多少」，说不清「填在哪」。
+;
+; 一百二十八是十六乘八：它说每一行都是整宽。一个只画中间几个像素、或者把宽度算成八的
+; 实现给得出八行，给不出这个数。
+run_glyph_scale_test:
+    mov rdi, 0
+    mov rsi, 0
+    mov rdx, 32
+    mov rcx, 32
+    xor r8, r8
+    call clear_rect
+
+    lea rdi, [scale_demo]
+    mov rsi, 4
+    lea rdx, [scale_verts]
+    mov rcx, 16
+    call glyph_scale
+    lea rdi, [scale_verts]
+    mov rsi, 4
+    mov dl, 0x2F
+    call fill_poly
+
+    mov qword [gs_rows], 0
+    mov qword [gs_pixels], 0
+    mov qword [gs_y], 0
+.gs_row:
+    mov rax, [gs_y]
+    cmp rax, 16
+    jae .gs_rows_done
+    mov qword [gs_rowlit], 0
+    mov qword [gs_x], 0
+.gs_col:
+    mov rax, [gs_x]
+    cmp rax, 16
+    jae .gs_col_done
+    mov rdi, rax
+    mov rsi, [gs_y]
+    call read_pixel
+    test rax, rax
+    jz .gs_col_next
+    inc qword [gs_pixels]
+    inc qword [gs_rowlit]
+.gs_col_next:
+    inc qword [gs_x]
+    jmp .gs_col
+.gs_col_done:
+    cmp qword [gs_rowlit], 0
+    je .gs_row_next
+    inc qword [gs_rows]
+.gs_row_next:
+    inc qword [gs_y]
+    jmp .gs_row
+.gs_rows_done:
+    mov rdi, 0
+    mov rsi, 0
+    call read_pixel
+    mov [gs_top], al
+    mov rdi, 15
+    mov rsi, 0
+    call read_pixel
+    mov [gs_top + 1], al
+    mov rdi, 0
+    mov rsi, 15
+    call read_pixel
+    mov [gs_bottom], al
+    mov rdi, 15
+    mov rsi, 15
+    call read_pixel
+    mov [gs_bottom + 1], al
+
+    mov rsi, line_glyph_scale
+    call puts64
+    mov rax, [gs_rows]
+    call put_num64
+    mov rsi, line_glyph_pixels
+    call puts64
+    mov rax, [gs_pixels]
+    call put_num64
+    mov rsi, line_glyph_top
+    call puts64
+    lea rdi, [gs_top]
+    mov rcx, 2
+    call put_hex_bytes
+    mov rsi, line_glyph_bottom
+    call puts64
+    lea rdi, [gs_bottom]
+    mov rcx, 2
+    call put_hex_bytes
     call put_nl64
     ret
 
@@ -20015,6 +20164,25 @@ curve_demo:
     dd 100, 0
     dd 500, 1000
     dd 1000, 1000
+; 缩放那一格：一千单位的下半方块。它不来自任何真字形 —— 这一格验的是缩放与翻转，
+; 而不是「某个字符的数据对不对」，用自己造的形状才能把后者排除掉。
+scale_demo:
+    dd 0, 0
+    dd 1000, 0
+    dd 1000, 500
+    dd 0, 500
+scale_verts: times 8 dq 0
+gs_src:      dq 0
+gs_n:        dq 0
+gs_dst:      dq 0
+gs_i:        dq 0
+gs_x:        dq 0
+gs_y:        dq 0
+gs_rows:     dq 0
+gs_pixels:   dq 0
+gs_rowlit:   dq 0
+gs_top:      times 2 db 0
+gs_bottom:   times 2 db 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
@@ -20083,6 +20251,10 @@ line_glyph_first: db " first=", 0
 line_glyph_last: db " last=", 0
 line_glyph_curve: db "Yunooka: glyph curve segs=", 0
 line_glyph_mid: db " mid=", 0
+line_glyph_scale: db "Yunooka: glyph scale rows=", 0
+line_glyph_pixels: db " pixels=", 0
+line_glyph_top: db " top=", 0
+line_glyph_bottom: db " bottom=", 0
 line_fill_y150: db "Yunooka: fill hits y150=", 0
 line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
@@ -21322,6 +21494,7 @@ const_1e6: dq 0x412E848000000000
 const_half: dq 0x3FE0000000000000
 const_one: dq 0x3FF0000000000000
 const_three: dq 0x4008000000000000
+const_1000: dq 0x408F400000000000
 const_signmask: dq 0x8000000000000000
 math_sum: dq 0
 
