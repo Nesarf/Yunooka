@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 222
+stage2_sectors equ 224
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -964,6 +964,8 @@ long_entry:
     call run_prog_text_test
     ; 包画内嵌表里没有的字：假名走盘上字库。
     call run_prog_kana_test
+    ; 包读一份文件再画：压的是 slurp 交回来的长度字段。
+    call run_prog_kana_file_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -3519,12 +3521,43 @@ exec:
     mov r15, 2
     jmp .slurp_miss
 .slurp_ok:
-    ; 内容在预读区里：[last_addr] 是起点，rbx 是字节数（fs_open_path 交回来的）。
-    ; 这一版按 ASCII 一刀切：每个字节当一个码元。非 ASCII 的文件会走样，而这一版没有
-    ; 编码表 —— 那件事该由包自己决定，不该藏在内置里。
+    ; 内容在预读区里：[last_addr] 是起点，r9 是字节数（fs_open_path 交回来的）。
+    ;
+    ; 编码由文件自己说：开头两个字节是 FF FE 就是 UTF-16LE，每两字节一个码元；否则按
+    ; ASCII 一刀切，每个字节一个码元。到这一格为止这一层一直只有后一条 —— 而盘上的
+    ; 文本有两种（hello.txt 与 cmd.txt 是单字节，repl.txt 与 math.txt 是 UTF-16），
+    ; 于是「读得到」这件事在 UTF-16 上是错的，只是从来没有人用 slurp 读过那种文件。
+    ;
+    ; 为什么是 BOM 而不是「长度是偶数就当 UTF-16」：hello.txt 是二十二字节、偶数，
+    ; 而它一个码元一个字节 —— 按长度猜会把它读成十一个码元，症状是「文件少了一半」。
+    ; 为什么不写成「包自己决定」：包没有字节，它拿到的是码元；编码是文件的事，读的那
+    ; 一侧比包更早看见那份字节。
     mov rsi, [last_addr]
     lea rdi, [slurp_buf]
     mov rcx, r9
+    cmp rcx, 2
+    jb .slurp_bytewise
+    cmp byte [rsi], 0xFF
+    jne .slurp_bytewise
+    cmp byte [rsi + 1], 0xFE
+    jne .slurp_bytewise
+    add rsi, 2                      ; 跳过 BOM
+    sub rcx, 2
+    shr rcx, 1                      ; 码元数
+    cmp rcx, 255
+    jbe .slurp_words_len
+    mov rcx, 255                    ; 串的长度字段是一个 u16，而这一版的缓冲吃 255 个码元
+.slurp_words_len:
+    mov [rdi], cx
+    xor r8, r8
+.slurp_word:
+    cmp r8, rcx
+    jae .slurp_done
+    mov ax, [rsi + r8 * 2]
+    mov [rdi + 2 + r8 * 2], ax
+    inc r8
+    jmp .slurp_word
+.slurp_bytewise:
     cmp rcx, 255
     jbe .slurp_len_ok
     mov rcx, 255                    ; 串的长度字段是一个 u16，而这一版的缓冲吃 255
@@ -8383,6 +8416,127 @@ run_prog_kana_test:
     jmp put_nl64
 .miss:
     mov rsi, line_progkana_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包读一份文件，把里面的假名画出来
+; ======================================================================
+;
+; 上一格压的是「包里那个串常量」，这一格压的是 slurp 交回来的那个长度字段。两个假名在
+; 盘上是六个字节（BOM 加四个）、两个码元 —— 而 slurp 在上一版里按「一个字节一个码元」
+; 切，于是这份文件会被读成六个码元，屏幕上出来的是「ÿþB0D0」之类的东西。这一格把编码
+; 交给文件自己声明：FF FE 开头就是 UTF-16LE。
+;
+; 所以判据是三段：左 42、中 21、右 0。第三个数是这一格的全部 —— 前两个数与上一格一样，
+; 它们只说明「画得对」；只有那个零说「读回来的串里真的只有两个码元」。
+;
+; 横带与包里那两个坐标常量必须一致：这里是 (40,180)，packages 的 kanafile 也写 180。
+; 两处各写一遍坐标，第一版就是这么错的 —— 包写 200、测试数 200，而屏幕只到第 199 行，
+; 于是包把字画到帧缓冲之外、测试读到的是第二段的代码字节（218 216 176）。这一层没有一处
+; 检查坐标上界，所以越界的症状是「一整片都亮着」而不是崩。
+run_prog_kana_file_test:
+    mov rdi, 40
+    mov rsi, 180
+    mov rdx, 48                     ; 三个十六宽的位置：两个字形加上「多出来的那两个」
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+
+    ; 字库先打开。回落路要它，而「打开过没有」这一层不问 —— font_open 只该走一次。
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .miss
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_kanafile
+    mov r8, 8
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .miss
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [pkg_base], 0x70000
+
+    mov qword [kf_s1], 0
+    mov qword [kf_s2], 0
+    mov qword [kf_s3], 0
+    mov qword [kf_row], 0
+.row:
+    mov rax, [kf_row]
+    cmp rax, 16
+    jae .print
+    mov qword [kf_col], 0
+.col:
+    mov rax, [kf_col]
+    cmp rax, 48
+    jae .next_row
+    mov rdi, 40
+    add rdi, rax
+    mov rsi, [kf_row]
+    add rsi, 180
+    call read_pixel
+    test rax, rax
+    jz .next_col
+    mov rax, [kf_col]
+    cmp rax, 16
+    jb .s1
+    cmp rax, 32
+    jb .s2
+    inc qword [kf_s3]
+    jmp .next_col
+.s2:
+    inc qword [kf_s2]
+    jmp .next_col
+.s1:
+    inc qword [kf_s1]
+.next_col:
+    inc qword [kf_col]
+    jmp .col
+.next_row:
+    inc qword [kf_row]
+    jmp .row
+.print:
+    mov rsi, line_progkfile
+    call puts64
+    mov rax, [kf_s1]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, [kf_s2]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, [kf_s3]
+    call put_num64
+    jmp put_nl64
+.miss:
+    mov rsi, line_progkfile_bad
     call puts64
     ret
 
@@ -21265,6 +21419,11 @@ kg_s1:       dq 0
 kg_s2:       dq 0
 kg_row:      dq 0
 kg_col:      dq 0
+kf_s1:       dq 0
+kf_s2:       dq 0
+kf_s3:       dq 0
+kf_row:      dq 0
+kf_col:      dq 0
 fh_base:     dq 0
 fh_instr:    dq 0
 fh_next:     dq 0
@@ -21416,6 +21575,9 @@ name_sum: dw 0x0073, 0x0075, 0x006D
 name_win: dw 0x0077, 0x0069, 0x006E
 name_textline: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x006C, 0x0069, 0x006E, 0x0065
 name_kana: dw 0x006B, 0x0061, 0x006E, 0x0061
+name_kanafile: dw 0x006B, 0x0061, 0x006E, 0x0061, 0x0066, 0x0069, 0x006C, 0x0065
+line_progkfile: db "Yunooka: progkfile ", 0
+line_progkfile_bad: db "Yunooka: progkfile missing", 0
 line_progkana: db "Yunooka: progkana ", 0
 line_progkana_bad: db "Yunooka: progkana missing", 0
 name_echo2text: dw 0x0065, 0x0063, 0x0068, 0x006F, 0x0032, 0x0074, 0x0065, 0x0078, 0x0074
