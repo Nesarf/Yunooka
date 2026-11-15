@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 201
+stage2_sectors equ 203
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1044,6 +1044,8 @@ long_entry:
     call run_glyph_desc_test
     ; 第二行收成顶点数组：M/L 各一个点，Z 或行尾停。
     call run_glyph_path_test
+    ; 曲线细分：八段、中点是算出来的、终点就是 P3。
+    call run_glyph_curve_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5130,6 +5132,150 @@ run_glyph_path_test:
 .miss:
     mov rsi, line_glyph_desc_miss
     call puts64
+    ret
+
+; 一次曲线的取点：给 t 与 1-t，算出 B(t) 的那一个分量。
+;
+; B(t) = (1-t)^3 P0 + 3(1-t)^2 t P1 + 3(1-t) t^2 P2 + t^3 P3
+;
+; xmm0 = t，xmm7 = 1 - t，rsi = 四个控制点的那一个分量（四格双精度）。返回 xmm0。
+; 抽成一段是因为 x 与 y 用的是同一个公式、同一串乘法，只有控制点那一格不同 —— 写两遍
+; 的版本里，两处系数迟早会不一样，而那时看起来只是「字形歪了一点」。
+curve_at:
+    movsd xmm1, xmm7
+    mulsd xmm1, xmm7
+    mulsd xmm1, xmm7                ; (1-t)^3
+    mulsd xmm1, [rsi]
+    movsd xmm2, xmm7
+    mulsd xmm2, xmm7
+    mulsd xmm2, xmm0                ; (1-t)^2 * t
+    mulsd xmm2, [const_three]
+    mulsd xmm2, [rsi + 8]
+    addsd xmm1, xmm2
+    movsd xmm3, xmm0
+    mulsd xmm3, xmm0
+    mulsd xmm3, xmm7                ; t^2 * (1-t)
+    mulsd xmm3, [const_three]
+    mulsd xmm3, [rsi + 16]
+    addsd xmm1, xmm3
+    movsd xmm4, xmm0
+    mulsd xmm4, xmm0
+    mulsd xmm4, xmm0                ; t^3
+    mulsd xmm4, [rsi + 24]
+    addsd xmm1, xmm4
+    movsd xmm0, xmm1
+    ret
+
+; 曲线细分：把一段三次曲线收成一串点。
+;
+; 入参 rdi = 输出顶点数组（每点八字节），rcx = 段数
+;      curve_dx / curve_dy = 四个控制点的两个分量（双精度，各四格）
+; 返回 rax = 收进去几个点（就是段数）。
+;
+; 只收 t = 1/n 到 1 的那些点，t = 0 那一点不收 —— 它是 P0，而 P0 已经由 glyph_path 收过。
+; 收一个重复的点会让多边形的某条边变成零长，而零长边的求交是分母为零；这一层没有为 NaN
+; 留下的路，所以宁可不产生它。
+;
+; 点截断成整数。这一格交出去的是「曲线上取到的位置」，把它摆到十六像素上是缩放那一步的
+; 事，四舍五入留到那里一次做成 —— 两处各舍一次，误差会叠。
+glyph_curve:
+    mov [cv_out], rdi
+    mov [cv_n], rcx
+    mov qword [cv_i], 1
+.cv_loop:
+    mov rcx, [cv_i]
+    cmp rcx, [cv_n]
+    ja .cv_done
+    cvtsi2sd xmm0, rcx
+    cvtsi2sd xmm1, qword [cv_n]
+    divsd xmm0, xmm1                ; t
+    movsd xmm7, [const_one]
+    subsd xmm7, xmm0                ; 1 - t
+    movsd [cv_t], xmm0
+    movsd [cv_u], xmm7
+    movsd xmm0, [cv_t]
+    movsd xmm7, [cv_u]
+    lea rsi, [curve_dx]
+    call curve_at
+    cvttsd2si rbx, xmm0
+    mov [cv_x], rbx
+    movsd xmm0, [cv_t]
+    movsd xmm7, [cv_u]
+    lea rsi, [curve_dy]
+    call curve_at
+    cvttsd2si rbx, xmm0
+    mov [cv_y], rbx
+    mov rcx, [cv_i]
+    dec rcx                         ; t = 1/n 落在索引 0
+    shl rcx, 3
+    mov rdi, [cv_out]
+    mov rbx, [cv_x]
+    mov [rdi + rcx], ebx
+    mov rbx, [cv_y]
+    mov [rdi + rcx + 4], ebx
+    inc qword [cv_i]
+    jmp .cv_loop
+.cv_done:
+    mov rax, [cv_n]
+    ret
+
+; 判据：一条不对称的曲线细分八段，中点是算出来的那个数。
+;
+; 控制点 (0,0) (100,0) (500,1000) (1000,1000)。t=1/2 时
+;   x = 0.125*0 + 0.375*100 + 0.375*500 + 0.125*1000 = 350
+;   y = 0.125*0 + 0.375*0 + 0.375*1000 + 0.125*1000 = 500
+; 而 t=1 时是 P3 本身：(1000,1000)。
+;
+; 为什么这两个点要不对称：对称的曲线在 t=1/2 给出两个相等的数，一个把 x 与 y 弄反的实现
+; 照样绿。350 与 500 不同，而「终点等于 P3」这一条又单独钉住了 t 走到一 —— 一个只把
+; t 走到 0 附近、或者把段数算错的实现过不了它。
+run_glyph_curve_test:
+    xor rcx, rcx
+.cv_from_demo:
+    cmp rcx, 4
+    jae .cv_ready
+    lea rsi, [curve_demo]
+    movsxd rax, dword [rsi + rcx * 8]
+    cvtsi2sd xmm0, rax
+    lea rdi, [curve_dx]
+    movsd [rdi + rcx * 8], xmm0
+    movsxd rax, dword [rsi + rcx * 8 + 4]
+    cvtsi2sd xmm0, rax
+    lea rdi, [curve_dy]
+    movsd [rdi + rcx * 8], xmm0
+    inc rcx
+    jmp .cv_from_demo
+.cv_ready:
+    lea rdi, [glyph_verts]
+    mov rcx, 8
+    call glyph_curve
+    mov [cv_test_n], rax
+
+    mov rsi, line_glyph_curve
+    call puts64
+    mov rax, [cv_test_n]
+    call put_num64
+    mov rsi, line_glyph_mid
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 3 * 8]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 3 * 8 + 4]
+    call put_num64
+    mov rsi, line_glyph_last
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 7 * 8]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 7 * 8 + 4]
+    call put_num64
+    call put_nl64
     ret
 
 ; 填充器的第一段：一条水平线与多边形各边相遇的位置。
@@ -19854,6 +20000,21 @@ gp_x:        dq 0
 gp_y:        dq 0
 gp_test_n:   dq 0
 glyph_verts: times 16 dq 0
+cv_out:      dq 0
+cv_n:        dq 0
+cv_i:        dq 0
+cv_t:        dq 0
+cv_u:        dq 0
+cv_x:        dq 0
+cv_y:        dq 0
+cv_test_n:   dq 0
+curve_dx:    times 4 dq 0
+curve_dy:    times 4 dq 0
+curve_demo:
+    dd 0, 0
+    dd 100, 0
+    dd 500, 1000
+    dd 1000, 1000
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
@@ -19920,6 +20081,8 @@ line_glyph_desc_miss: db "Yunooka: glyph desc missing", 13, 10, 0
 line_glyph_path: db "Yunooka: glyph path verts=", 0
 line_glyph_first: db " first=", 0
 line_glyph_last: db " last=", 0
+line_glyph_curve: db "Yunooka: glyph curve segs=", 0
+line_glyph_mid: db " mid=", 0
 line_fill_y150: db "Yunooka: fill hits y150=", 0
 line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
@@ -21157,6 +21320,8 @@ const_pi: dq 0x400921FB54442D18
 const_e: dq 0x4005BF0A8B145769
 const_1e6: dq 0x412E848000000000
 const_half: dq 0x3FE0000000000000
+const_one: dq 0x3FF0000000000000
+const_three: dq 0x4008000000000000
 const_signmask: dq 0x8000000000000000
 math_sum: dq 0
 
