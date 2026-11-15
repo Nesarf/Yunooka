@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 216
+stage2_sectors equ 218
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1096,6 +1096,8 @@ long_entry:
     call run_glyph_scale_test
     ; 第四档：描述渲染的 16×16 与位图逐点比 —— 两条路在像素上合流。
     call run_glyph_render_test
+    ; 手写字形：字库里没有它，画出来的每一格都只能来自描述。
+    call run_glyph_hand_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5792,7 +5794,7 @@ run_glyph_render_test:
     mov rdi, [gr_cp]
     call font_glyph_of
     test rax, rax
-    jz .miss
+    jz .next_line                   ; 字库里没有这个字形：跳过它（手写那一行就是这样）
     mov [gr_bitmap], rax
     movzx ecx, byte [rax - 1]
     mov [gr_w], rcx
@@ -5896,6 +5898,137 @@ run_glyph_render_test:
     jne .next_line
     jmp .line
 .done:
+    ret
+.miss:
+    mov rsi, line_glyph_render_miss
+    call puts64
+    ret
+
+; 判据：一个字库里没有的字符，只凭一段描述就能画出确定的像素。
+;
+; 码点 E000 在私用区，font_glyph_of 查不到它 —— 于是画出来的每一格都只能来自那段轮廓。
+; 形状是十字：十六格见方里亮的是中间两列与中间两行，共 60 格（32 加 32 减掉交叉的 4）。
+;
+; 三个数：infont 必须为零（否则「独立于位图」这句话没有证据）、rows 十六、pixels 六十。
+; rows 与 pixels 一起才说得清「画了多大一片」与「画了多少」—— 只报一个的话，一个填满
+; 全图再擦掉几格的实现也算对。
+;
+; 它取的是描述文件的最后一行。前面那些行都要与字库里的位图对照，这一行没有对照物，所以
+; 单独一个测试 —— 而它存在的意义正是「没有对照物也能画出东西」。
+run_glyph_hand_test:
+    lea rdi, [fs_glyph_desc_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r12, rbx
+    shr r12, 1
+    mov rax, [last_addr]
+    mov [gh_desc], rax
+    xor r13, r13
+    xor r14, r14
+.scan:
+    cmp r13, r12
+    jae .scanned
+    mov rsi, [gh_desc]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, 10
+    jne .scan
+    mov r14, r13
+    jmp .scan
+.scanned:
+    mov r13, r14
+    mov rsi, [gh_desc]
+.colon:
+    cmp r13, r12
+    jae .miss
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, ':'
+    jne .colon
+    mov rdi, [gh_desc]
+    lea rdi, [rdi + r13 * 2]
+    mov rsi, r12
+    sub rsi, r13
+    lea rdx, [glyph_verts]
+    mov rcx, 256
+    call glyph_path
+    mov [gh_n], rax
+    cmp rax, 0
+    jle .miss
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+    mov rdi, 0xE000
+    call font_glyph_of
+    xor rbx, rbx
+    test rax, rax
+    jz .not_in_font
+    mov rbx, 1
+.not_in_font:
+    mov [gh_infont], rbx
+    lea rdi, [glyph_verts]
+    mov rsi, [gh_n]
+    lea rdx, [scale_verts]
+    mov rcx, 16
+    mov r8, 16
+    call glyph_scale
+    xor rdi, rdi
+    xor rsi, rsi
+    mov rdx, 16
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+    lea rdi, [scale_verts]
+    mov rsi, [gh_n]
+    mov dl, 0x2F
+    call fill_poly
+    mov [gh_rows], rax
+    mov qword [gh_pixels], 0
+    mov qword [gh_row], 0
+.row:
+    mov rax, [gh_row]
+    cmp rax, 16
+    jae .print
+    mov qword [gh_col], 0
+.col:
+    mov rax, [gh_col]
+    cmp rax, 16
+    jae .next_row
+    mov rdi, rax
+    mov rsi, [gh_row]
+    call read_pixel
+    test rax, rax
+    jz .next_col
+    inc qword [gh_pixels]
+.next_col:
+    inc qword [gh_col]
+    jmp .col
+.next_row:
+    inc qword [gh_row]
+    jmp .row
+.print:
+    mov rsi, line_glyph_hand
+    call puts64
+    mov rax, [gh_infont]
+    call put_num64
+    mov rsi, line_glyph_rows
+    call puts64
+    mov rax, [gh_rows]
+    call put_num64
+    mov rsi, line_glyph_pixels
+    call puts64
+    mov rax, [gh_pixels]
+    call put_num64
+    call put_nl64
     ret
 .miss:
     mov rsi, line_glyph_render_miss
@@ -20647,6 +20780,13 @@ gr_col:      dq 0
 gr_bit:      dq 0
 gr_w:        dq 0
 gr_cp:       dq 0
+gh_desc:     dq 0
+gh_n:        dq 0
+gh_infont:   dq 0
+gh_rows:     dq 0
+gh_pixels:   dq 0
+gh_row:      dq 0
+gh_col:      dq 0
 gr_desc:     dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
@@ -20722,6 +20862,7 @@ line_glyph_pixels: db " pixels=", 0
 line_glyph_top: db " top=", 0
 line_glyph_bottom: db " bottom=", 0
 line_glyph_cmp: db "Yunooka: glyph cmp ", 0
+line_glyph_hand: db "Yunooka: glyph hand infont=", 0
 line_glyph_rows: db " rows=", 0
 line_glyph_same: db " same=", 0
 line_glyph_diff: db " diff=", 0
