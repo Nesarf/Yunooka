@@ -82,15 +82,11 @@ seed_magic: db "HMYRB"
 mbox_magic: db "YUNOMBX", 0
 align 2
 dap:    db 0x10, 0
-dap_count:
-    dw 64
-dap_off:
-    dw 0x8000
-dap_seg:
-    dw 0x0000
-dap_lba:
-    dd 9
-    dd 0
+dap_count: dw 64
+dap_off:   dw 0x8000
+dap_seg:   dw 0x0000
+dap_lba:   dd 9
+           dd 0
 
 ; GDT 也得在 64 KB 之内 —— lgdt 的位移同样是十六位，被截断之后它加载的是一段垃圾，
 ; 而垃圾 GDT 的症状是「置完 PE 就没了」：不打印、不报错、也不重启，和当初那堵 64 KB 墙
@@ -101,15 +97,15 @@ dap_lba:
 ; 而是挂住，串口停在远跳之前那一个观测字节上，看不出原因。所以：进保护模式用 0x08
 ; （D=1, L=0），进长模式用 0x18（D=0, L=1）。
 align 8
-gdt:
-    dq 0x0000000000000000         ; 0x00 空
-    dq 0x00CF9A000000FFFF         ; 0x08 32 位代码：G=1, D=1, L=0
-    dq 0x00CF92000000FFFF         ; 0x10 数据：G=1, D=1
-    dq 0x00AF9A000000FFFF         ; 0x18 64 位代码：G=1, D=0, L=1
-gdt_end:
-gdt_desc:
-    dw gdt_end - gdt - 1
-    dd gdt
+; 每个标签都写成「标签: 值」同一行。独占一行的标签在 nasm 清单里没有地址列，而 build 那条
+; 64 KB 检查是按清单里的地址查的 —— 它会把这些名字当成「查不到」跳过，于是 lgdt 的目标
+; 一直没被那条检查看过。沉默的跳过与通过长得一样，而这两件事差得很远。
+gdt:    dq 0x0000000000000000     ; 0x00 空
+        dq 0x00CF9A000000FFFF     ; 0x08 32 位代码：G=1, D=1, L=0
+        dq 0x00CF92000000FFFF     ; 0x10 数据：G=1, D=1
+        dq 0x00AF9A000000FFFF     ; 0x18 64 位代码：G=1, D=0, L=1
+gdt_desc: dw 4 * 8 - 1            ; 限长就是四个描述符，不另设一个结束标签
+          dd gdt
 
 stage2_go:
     cli
