@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 225
+stage2_sectors equ 227
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -968,6 +968,8 @@ long_entry:
     call run_prog_kana_file_test
     ; 包从串的中间插进一段字：区间读写的第一块。
     call run_prog_strins_test
+    ; 包删掉一段、再取出一段：区间读写的另外两块。
+    call run_prog_cut_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -3611,6 +3613,59 @@ exec:
     inc rbx
     jmp .loop
 
+; 把 [si_pos] 与 [si_n] 夹进一条串的长度 [si_n1] 里。夹完保证
+; si_pos + si_n <= si_n1，于是调用的三段复制都不必各自再判断边界。
+;
+; 为什么钳位而不是报错：编辑器里光标会走到行尾之外，选区会比原文长，那是常态。一个报错的
+; 实现会让每次按键都要调用者自己先查一遍边界，而那一查迟早有人漏。
+.si_clamp:
+    mov rax, [si_pos]
+    test rax, rax
+    jns .c_pos_lo
+    xor eax, eax
+.c_pos_lo:
+    cmp rax, [si_n1]
+    jbe .c_pos_ok
+    mov rax, [si_n1]
+.c_pos_ok:
+    mov [si_pos], rax
+    mov rcx, [si_n1]
+    sub rcx, rax                    ; 从 pos 起还剩几个
+    mov rax, [si_n]
+    test rax, rax
+    jns .c_n_lo
+    xor eax, eax
+.c_n_lo:
+    cmp rax, rcx
+    jbe .c_n_ok
+    mov rax, rcx
+.c_n_ok:
+    mov [si_n], rax
+    ret
+
+; 把源串的 [si_pos, si_pos+si_n) 抄到目标串的 [si_dst, si_dst+si_n)。五个数都在内存里。
+;
+; 抽出来而不是每个内置写一遍：三个内置各有两到三段复制，而它们要的是同一件事 —— 串是
+; 「u16 长度 + 码元」，复制就是加二再乘二。写三遍的版本里，改一处偏移就要记得改三处，
+; 而漏掉的那一处只会在某个码点上错半格，看起来像「字库里那个字形不对」。
+.si_span:
+    xor r8, r8
+.s_loop:
+    cmp r8, [si_n]
+    jae .s_done
+    mov rsi, [si_src]
+    mov rcx, [si_pos]
+    add rcx, r8
+    mov ax, [rsi + 2 + rcx * 2]
+    mov rdi, [si_out]
+    mov rcx, [si_dst]
+    add rcx, r8
+    mov [rdi + 2 + rcx * 2], ax
+    inc r8
+    jmp .s_loop
+.s_done:
+    ret
+
 ; strins：三个参数 —— 原串、位置、插入串。返回一个新串（原串不动）。
 ;
 ; 这是「区间的读写」那一件的第一块。到这一格为止，包能读一个文件（slurp）、能写一个文件
@@ -3618,12 +3673,8 @@ exec:
 ; 从中间改它。文本编辑器要的第一样东西正是那个「从中间改」。
 ;
 ; 位置是「数」而不是「串」，所以弹出来要先过一遍 cvttsd2si —— 与 clip 那条同一套换算。
-; 越界钳到 [0, 长度] 而不是报错：编辑器里光标会走到行尾之外，那是常态而不是失败。钳位放在
-; 复制之前，于是后面三段循环都不必各自再判断一次边界。
-;
 ; 全部状态走内存：alloc64 用 rax 与 rdx，三段复制各自要源、目标、计数，而这里的 rbx 是
-; pc —— 一个都不能借。这一层已经为「借了被调用者的寄存器」付过两次代价（ata_read 毁
-; callee-saved，font_open 的分配参数写在 rax 里）。
+; pc —— 一个都不能借。这一层已经为「借了被调用者的寄存器」付过两次代价。
 .op_strins:
     cmp r14, 3
     jne .builtin_unknown
@@ -3655,7 +3706,7 @@ exec:
     jbe .si_pos_ok
     mov rax, [si_n1]
 .si_pos_ok:
-    mov [si_pos], rax
+    mov [si_save], rax              ; 夹好的位置，三段都要用
 
     mov rax, [si_nt]
     shl rax, 1
@@ -3665,45 +3716,138 @@ exec:
     mov rcx, [si_nt]
     mov [rax], cx
 
-    xor r8, r8                      ; 前段：原串 [0, pos)
-    mov r9, [si_pos]
-.si_pre:
-    cmp r8, r9
-    jae .si_pre_done
-    mov rsi, [si_src]
-    mov ax, [rsi + 2 + r8 * 2]
-    mov rdi, [si_out]
-    mov [rdi + 2 + r8 * 2], ax
-    inc r8
-    jmp .si_pre
-.si_pre_done:
-    xor r8, r8                      ; 中段：插入串整段
-.si_mid:
-    cmp r8, [si_n2]
-    jae .si_mid_done
-    mov rsi, [si_ins]
-    mov ax, [rsi + 2 + r8 * 2]
-    mov rdi, [si_out]
-    mov rcx, [si_pos]
-    add rcx, r8
-    mov [rdi + 2 + rcx * 2], ax
-    inc r8
-    jmp .si_mid
-.si_mid_done:
-    mov r8, [si_pos]                ; 后段：原串 [pos, n1)，往后挪 n2
-.si_post:
-    cmp r8, [si_n1]
-    jae .si_post_done
-    mov rsi, [si_src]
-    mov ax, [rsi + 2 + r8 * 2]
-    mov rdi, [si_out]
-    mov rcx, r8
-    add rcx, [si_n2]
-    mov [rdi + 2 + rcx * 2], ax
-    inc r8
-    jmp .si_post
-.si_post_done:
+    mov qword [si_dst], 0           ; 前段：原串 [0, pos)
+    mov qword [si_pos], 0
+    mov rax, [si_save]
+    mov [si_n], rax
+    call .si_span
+
+    mov rax, [si_src]               ; 中段：插入串整段接到 pos
+    mov [si_orig], rax
+    mov rax, [si_ins]
+    mov [si_src], rax
+    mov qword [si_pos], 0
+    mov rax, [si_save]
+    mov [si_dst], rax
+    mov rax, [si_n2]
+    mov [si_n], rax
+    call .si_span
+
+    mov rax, [si_orig]              ; 后段：原串 [pos, n1) 往后挪 n2
+    mov [si_src], rax
+    mov rax, [si_save]
+    mov [si_pos], rax
+    add rax, [si_n2]
+    mov [si_dst], rax
+    mov rax, [si_n1]
+    sub rax, [si_save]
+    mov [si_n], rax
+    call .si_span
+
     mov rax, 2                      ; 串
+    mov rdx, [si_out]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; strdel：三个参数 —— 原串、位置、数量。[位置, 位置+数量) 这一段被删掉，返回新串。
+;
+; 与 strins 共用 si_clamp 与 si_span：夹完边界之后，删除就是「抄前段、跳过中段、抄后段」，
+; 而这三步里只有两步是复制。删除的数量为零时它退化成「原样抄一遍」—— 那不是特例，是同一
+; 条路径走到了底。
+.op_strdel:
+    cmp r14, 3
+    jne .builtin_unknown
+    call pop_val                    ; 数量
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_n], rax
+    call pop_val                    ; 位置
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_pos], rax
+    call pop_val                    ; 原串
+    mov [si_src], rdx
+
+    mov rsi, [si_src]
+    movzx eax, word [rsi]
+    mov [si_n1], rax
+    call .si_clamp
+    mov rax, [si_pos]
+    mov [si_save], rax              ; 前段长度
+    add rax, [si_n]
+    mov [si_orig], rax              ; 后段起点
+    mov rax, [si_n1]
+    sub rax, [si_n]
+    mov [si_nt], rax
+
+    mov rax, [si_nt]
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [si_out], rax
+    mov rcx, [si_nt]
+    mov [rax], cx
+
+    mov qword [si_dst], 0           ; 前段：原串 [0, pos)
+    mov qword [si_pos], 0
+    mov rax, [si_save]
+    mov [si_n], rax
+    call .si_span
+
+    mov rax, [si_orig]              ; 后段：原串 [pos+n, n1) 接到 pos
+    mov [si_pos], rax
+    mov rax, [si_save]
+    mov [si_dst], rax
+    mov rax, [si_n1]
+    sub rax, [si_orig]
+    mov [si_n], rax
+    call .si_span
+
+    mov rax, 2
+    mov rdx, [si_out]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; strsub：三个参数 —— 原串、位置、数量。返回 [位置, 位置+数量) 那一段，是一份新的串。
+;
+; 这是三个里最短的一个：夹完之后只抄一段。而它单独值得一个内置的理由与「取一段」无关 ——
+; 有了它，一个编辑器才能把「选区」变成一个可以递给 write、save、text 的值，而在此之前
+; 选区只能是一个数对，过不了任何一道口。
+.op_strsub:
+    cmp r14, 3
+    jne .builtin_unknown
+    call pop_val                    ; 数量
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_n], rax
+    call pop_val                    ; 位置
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_pos], rax
+    call pop_val                    ; 原串
+    mov [si_src], rdx
+
+    mov rsi, [si_src]
+    movzx eax, word [rsi]
+    mov [si_n1], rax
+    call .si_clamp
+    mov rax, [si_n]
+    mov [si_nt], rax
+
+    mov rax, [si_nt]
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [si_out], rax
+    mov rcx, [si_nt]
+    mov [rax], cx
+
+    mov qword [si_dst], 0
+    call .si_span
+
+    mov rax, 2
     mov rdx, [si_out]
     call push_val
     inc rbx
@@ -8690,6 +8834,58 @@ run_prog_strins_test:
     ret
 .missing:
     mov rsi, line_progins_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包删掉一段、再取出一段
+; ======================================================================
+;
+; strins 证明「能插」，这一条证明「能删」与「能取」—— 三者合起来，「区间读写」这一件才算
+; 有了它的形状：一个串加一对位置数字，读一段、换一段、去掉一段。
+;
+; 「Yunooka」七码元：删 [3,6) 得 Yuna（四），取 [2,7) 得 nooka（五）。判据读三样 ——
+; 两行打出来的串、以及返回的四。三样各管一件事：前两行说位置与数量都算对了（一个总是
+; 返回原串的实现两行都过不了），第三个数说新串的长度字也跟着改了（一个只改内容不写长度
+; 的实现过不了它 —— 而那种实现在 write 那一步看起来完全正常，因为 write 用的是长度字）。
+run_prog_cut_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_cut
+    mov r8, 3
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progcut
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progcut_bad
     call puts64
     ret
 
@@ -21245,6 +21441,10 @@ si_n1: dq 0
 si_n2: dq 0
 si_nt: dq 0
 si_out: dq 0
+si_n: dq 0
+si_dst: dq 0
+si_save: dq 0
+si_orig: dq 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
@@ -21351,6 +21551,8 @@ bi_name_save: dw 0x0073, 0x0061, 0x0076, 0x0065
 bi_name_list: dw 0x006C, 0x0069, 0x0073, 0x0074
 bi_name_remove: dw 0x0072, 0x0065, 0x006D, 0x006F, 0x0076, 0x0065
 bi_name_strins: dw 0x0073, 0x0074, 0x0072, 0x0069, 0x006E, 0x0073
+bi_name_strdel: dw 0x0073, 0x0074, 0x0072, 0x0064, 0x0065, 0x006C
+bi_name_strsub: dw 0x0073, 0x0074, 0x0072, 0x0073, 0x0075, 0x0062
 builtin_table:
     dq 3
     dq bi_name_len
@@ -21403,6 +21605,12 @@ builtin_table:
     dq 6
     dq bi_name_strins
     dq exec.op_strins
+    dq 6
+    dq bi_name_strdel
+    dq exec.op_strdel
+    dq 6
+    dq bi_name_strsub
+    dq exec.op_strsub
     dq 0
     dq 0
     dq 0
@@ -21741,8 +21949,11 @@ name_textline: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x006C, 0x0069, 0x006E, 0x0065
 name_kana: dw 0x006B, 0x0061, 0x006E, 0x0061
 name_kanafile: dw 0x006B, 0x0061, 0x006E, 0x0061, 0x0066, 0x0069, 0x006C, 0x0065
 name_ins: dw 0x0069, 0x006E, 0x0073
+name_cut: dw 0x0063, 0x0075, 0x0074
 line_progins: db "Yunooka: prog ins -> ", 0
 line_progins_bad: db "Yunooka: prog ins missing", 0
+line_progcut: db "Yunooka: prog cut -> ", 0
+line_progcut_bad: db "Yunooka: prog cut missing", 0
 line_progkfile: db "Yunooka: progkfile ", 0
 line_progkfile_bad: db "Yunooka: progkfile missing", 0
 line_progkana: db "Yunooka: progkana ", 0
