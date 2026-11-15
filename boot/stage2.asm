@@ -972,6 +972,8 @@ long_entry:
     call run_prog_cut_test
     ; 包把改过的串写回盘、再读回来：编辑器的圈闭上一次。
     call run_prog_edit_test
+    ; 包连按三次键：光标作为状态，跨三次改保持。
+    call run_prog_keys_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -8944,6 +8946,59 @@ run_prog_edit_test:
     ret
 .missing:
     mov rsi, line_progedit_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包连按三次键，光标跟着走
+; ======================================================================
+;
+; 到这一格为止，区间读写那三块都是「一次调用、一次改」。而编辑器是「改完接着改下一处」，
+; 它需要的不是更复杂的区间，是状态：缓冲区与光标各住一个全局，每次按键读它们、改一处、
+; 写回去，而光标自己加一。
+;
+; 三种坏法各给出一个不同的串，一条判据分得开：光标前进是 Yun123ooka、光标不动是
+; Yun321ooka（三次都插在第 3 位，后插的在前）、缓冲不保存是 3（每次从常量起，只剩最后
+; 一次）。所以判据读两样 —— 那串与返回的光标六：一个只改了串而忘了挪光标的实现给出对的
+; 串与错的位置，而下一格会把它当作起点。
+run_prog_keys_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_keys
+    mov r8, 4
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progkeys
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progkeys_bad
     call puts64
     ret
 
@@ -22009,8 +22064,11 @@ name_kanafile: dw 0x006B, 0x0061, 0x006E, 0x0061, 0x0066, 0x0069, 0x006C, 0x0065
 name_ins: dw 0x0069, 0x006E, 0x0073
 name_cut: dw 0x0063, 0x0075, 0x0074
 name_edit: dw 0x0065, 0x0064, 0x0069, 0x0074
+name_keys: dw 0x006B, 0x0065, 0x0079, 0x0073
 line_progedit: db "Yunooka: prog edit -> ", 0
 line_progedit_bad: db "Yunooka: prog edit missing", 0
+line_progkeys: db "Yunooka: prog keys -> ", 0
+line_progkeys_bad: db "Yunooka: prog keys missing", 0
 line_progins: db "Yunooka: prog ins -> ", 0
 line_progins_bad: db "Yunooka: prog ins missing", 0
 line_progcut: db "Yunooka: prog cut -> ", 0
