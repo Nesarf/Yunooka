@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sign as edSign, hex as edHex } from "./ed25519.mjs";
 import { 解析 as 解析字形, 打包 as 打包字形 } from "./hexfont.mjs";
-import { 解析行 as 解析字形行, 反推 as 反推描述 } from "./trace.mjs";
+import { 解析行 as 解析字形行, 反推 as 反推描述, 反推轮廓 as 反推轮廓描述 } from "./trace.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const 建 = path.join(ROOT, "build");
@@ -2072,7 +2072,7 @@ const 真字形描述 = (() => {
     throw new Error("字库源里没有这些码点：" + 缺.map((c) => "U+" + c.toString(16)).join(" ")
       + " —— 第四档判据的数据源没着落");
   }
-  return 真字形表.map((c) => c.toString(16).toUpperCase().padStart(4, "0") + ":" + 反推描述(找到.get(c)));
+  return 真字形表.map((c) => c.toString(16).toUpperCase().padStart(4, "0") + ":" + 反推轮廓描述(找到.get(c)));
 })();
 const 字形描述 = Buffer.from(
   "0041:M 100,200 L 300,400 C 400,500 600,700 800,900 Z\r\n"
