@@ -976,6 +976,8 @@ long_entry:
     call run_prog_keys_test
     ; 包把光标画出来，位置由 textw 算：宽度是数据，光标得跟着它走。
     call run_prog_cursor_test
+    ; 包接住一次输入，把它插进缓冲区：字符第一次从外面进来。
+    call run_prog_press_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -9149,6 +9151,61 @@ run_prog_cursor_test:
     jmp put_nl64
 .miss:
     mov rsi, line_progcursor_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包接住一次输入，把它插进缓冲区
+; ======================================================================
+;
+; 到上一格为止，进缓冲区的字都是包自己写死的常量。这一格换掉那个来源：readline 拿到宿主
+; 攒的那一行，strsub 从它头上取一个码元，strins 把它插进光标处，光标前进一格。四种内置
+; 接在一起 —— 而它们各自都测过，所以红的只可能是接线。
+;
+; 那一行是 "echo hello world"，第一个码元是 'e'。于是 "Yunooka" 在位置 3 插一个 'e' 得
+; "Yuneooka"（八个码元），光标从 3 走到 4。
+;
+; 这一条压的东西是形状：readline 交出来的串能不能被 strsub 直接吃（两者对同一个「u16 长度
+; 加码元」的约定），以及 strsub 取的是码元而不是字节 —— 取字节的话，插进去的会是 0x65 的
+; 高半或者一个零。判据读打出来的串与返回的光标四，两样都要。
+run_prog_press_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_press
+    mov r8, 5
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progpress
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progpress_bad
     call puts64
     ret
 
@@ -22224,6 +22281,9 @@ name_cut: dw 0x0063, 0x0075, 0x0074
 name_edit: dw 0x0065, 0x0064, 0x0069, 0x0074
 name_keys: dw 0x006B, 0x0065, 0x0079, 0x0073
 name_cursor: dw 0x0063, 0x0075, 0x0072, 0x0073, 0x006F, 0x0072
+name_press: dw 0x0070, 0x0072, 0x0065, 0x0073, 0x0073
+line_progpress: db "Yunooka: prog press -> ", 0
+line_progpress_bad: db "Yunooka: prog press missing", 0
 line_progcursor: db "Yunooka: progcur ", 0
 line_progcursor_bad: db "Yunooka: progcur missing", 0
 line_progedit: db "Yunooka: prog edit -> ", 0
