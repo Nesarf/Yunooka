@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 220
+stage2_sectors equ 221
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1102,6 +1102,8 @@ long_entry:
     call run_text16_test
     ; 宿主那条文本口：内嵌表里没有的码位回落到位图字库，而推进按宽度。
     call run_utf16_test
+    ; 读数：prog.hmtn 第二个函数头落在哪里。
+    call run_fn_head_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -3992,7 +3994,12 @@ find_fn_by_name:
     jae .skipdone
     cmp rbx, 10000
     ja .skipout
-    ; 诊断撤了，而它给出的两组数留在这里，因为它们是这一轮的结论。
+    ; 这一段后来量过了（见 design/GLYPH.txt 第三十四节）：从 prog.hmtn 的指令流起点 0x4121D
+    ; 跳过两条之后落在 0x41228 —— 差十一，而常量十字节加返回一字节正是 main 的体；落点的
+    ; 名字长度是四，也就是 echo。所以「跳过算错」不再是一个悬着的问题：下面那个二十七是修
+    ; 之前的记录，它留在这里是因为它解释了循环为什么写成这样，而不是因为它还成立。
+    ;
+    ; 诊断撤了，而它给出的两组数留在这里，因为它们是那一轮的结论。
     ;
     ; 用正确的地址（0x41000）之后，跳过那十九行全部对得上：main 的两条、echo 的十三条、
     ; sum 的四条，每一条的相邻差值都等于它该有的长度（10、22、15、21、17、13……）。
@@ -5752,6 +5759,79 @@ run_utf16_test:
     mov rsi, line_utf16_2
     call puts64
     mov rax, [ut_s2]
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_render_miss
+    call puts64
+    ret
+
+; 读数：prog.hmtn 的第二个函数头落在哪里。
+;
+; find_fn_by_name 上面那段注释记着「跳过 main 的体之后 rsi 落在 0x43043，名字长度 0；而正确
+; 的下一个函数头是 0x43028 —— 差了二十七」，末尾一句是「下一轮要在 .skip 循环里逐条打印
+; rsi 才知道」。那一轮之后没人做，于是它以「包画假名」四次落空的形式又出现了一次。
+;
+; 这一格只量一件事：从第一个函数头开始，跳过它的体，落在哪里、那里的名字长度是多少。四个数
+; 一起看 —— 指令流起点、跳完的落点、名字长度、以及第一个函数的指令数。名字长度应当等于
+; 第二个函数名字的字符数（现在包里第二个是 echo，四）。它是零，就说明落点在函数体中间。
+;
+; 只打印，不挂判据：读数立住了再谈修。一条红了却不知道该改哪里的判据，比没有更糟。
+run_fn_head_test:
+    lea rdi, [fs_prog_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov rax, [last_addr]
+    mov [fh_base], rax
+    lea rsi, [rax + 9]             ; 头九个字节之后是第一个函数头
+    movzx ecx, word [rsi]          ; 名字长度
+    lea rsi, [rsi + 2 + rcx * 2]   ; 跳过名字
+    add rsi, 4                     ; 参数量、槽数
+    movzx ecx, word [rsi]          ; 效果表的项数
+    add rsi, 2
+.eff:
+    test ecx, ecx
+    jz .effed
+    movzx eax, word [rsi]
+    lea rsi, [rsi + 2 + rax * 2]
+    dec ecx
+    jmp .eff
+.effed:
+    mov r13d, [rsi]                ; 指令数
+    add rsi, 4                     ; 现在 rsi 是指令流起点
+    mov [fh_instr], rsi
+    mov [fh_cnt], r13
+    xor rbx, rbx
+.skip:
+    cmp rbx, r13
+    jae .done
+    movzx eax, byte [rsi]
+    inc rsi
+    movzx eax, byte [imm_shape + rax]
+    call skip_imm
+    inc rbx
+    jmp .skip
+.done:
+    mov [fh_next], rsi
+    movzx eax, word [rsi]          ; 落点的名字长度
+    mov [fh_len], rax
+    mov rsi, line_fn2
+    call puts64
+    mov rax, [fh_instr]
+    call put_hex64                 ; 指令流起点（绝对地址）
+    mov rsi, line_fn2_next
+    call puts64
+    mov rax, [fh_next]
+    call put_hex64
+    mov rsi, line_fn2_len
+    call puts64
+    mov rax, [fh_len]
+    call put_num64
+    mov rsi, line_fn2_cnt
+    call puts64
+    mov rax, [fh_cnt]
     call put_num64
     call put_nl64
     ret
@@ -21067,6 +21147,11 @@ ut_s1:       dq 0
 ut_s2:       dq 0
 ut_row:      dq 0
 ut_col:      dq 0
+fh_base:     dq 0
+fh_instr:    dq 0
+fh_next:     dq 0
+fh_len:      dq 0
+fh_cnt:      dq 0
 utf16_line:  dw 2, 0x3042, 0x3044
 tx_drawn:    dq 0
 tx_s1:       dq 0
@@ -21156,6 +21241,10 @@ line_text16_2: db " narrow=", 0
 line_text16_3: db " wide2=", 0
 line_utf16: db "Yunooka: utf16 a=", 0
 line_utf16_2: db " b=", 0
+line_fn2: db "Yunooka: fn2 instr=", 0
+line_fn2_next: db " next=", 0
+line_fn2_len: db " namelen=", 0
+line_fn2_cnt: db " cnt=", 0
 line_glyph_rows: db " rows=", 0
 line_glyph_same: db " same=", 0
 line_glyph_diff: db " diff=", 0
