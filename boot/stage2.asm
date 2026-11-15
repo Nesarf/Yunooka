@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 224
+stage2_sectors equ 225
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -966,6 +966,8 @@ long_entry:
     call run_prog_kana_test
     ; 包读一份文件再画：压的是 slurp 交回来的长度字段。
     call run_prog_kana_file_test
+    ; 包从串的中间插进一段字：区间读写的第一块。
+    call run_prog_strins_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -3605,6 +3607,104 @@ exec:
     mov word [rdi], 0
     mov rax, 2
     mov rdx, rdi
+    call push_val
+    inc rbx
+    jmp .loop
+
+; strins：三个参数 —— 原串、位置、插入串。返回一个新串（原串不动）。
+;
+; 这是「区间的读写」那一件的第一块。到这一格为止，包能读一个文件（slurp）、能写一个文件
+; （save）、能算数、能改自己的槽与全局，而一个串一旦拿到手里就是死的：没有任何一条指令能
+; 从中间改它。文本编辑器要的第一样东西正是那个「从中间改」。
+;
+; 位置是「数」而不是「串」，所以弹出来要先过一遍 cvttsd2si —— 与 clip 那条同一套换算。
+; 越界钳到 [0, 长度] 而不是报错：编辑器里光标会走到行尾之外，那是常态而不是失败。钳位放在
+; 复制之前，于是后面三段循环都不必各自再判断一次边界。
+;
+; 全部状态走内存：alloc64 用 rax 与 rdx，三段复制各自要源、目标、计数，而这里的 rbx 是
+; pc —— 一个都不能借。这一层已经为「借了被调用者的寄存器」付过两次代价（ata_read 毁
+; callee-saved，font_open 的分配参数写在 rax 里）。
+.op_strins:
+    cmp r14, 3
+    jne .builtin_unknown
+    call pop_val                    ; 插入串
+    mov [si_ins], rdx
+    call pop_val                    ; 位置
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_pos], rax
+    call pop_val                    ; 原串
+    mov [si_src], rdx
+
+    mov rsi, [si_src]
+    movzx eax, word [rsi]
+    mov [si_n1], rax
+    mov rsi, [si_ins]
+    movzx eax, word [rsi]
+    mov [si_n2], rax
+    mov rax, [si_n1]
+    add rax, [si_n2]
+    mov [si_nt], rax
+
+    mov rax, [si_pos]
+    test rax, rax
+    jns .si_pos_lo
+    xor eax, eax
+.si_pos_lo:
+    cmp rax, [si_n1]
+    jbe .si_pos_ok
+    mov rax, [si_n1]
+.si_pos_ok:
+    mov [si_pos], rax
+
+    mov rax, [si_nt]
+    shl rax, 1
+    add rax, 2                      ; 长度字两个字节 + 每个码元两字节
+    call alloc64
+    mov [si_out], rax
+    mov rcx, [si_nt]
+    mov [rax], cx
+
+    xor r8, r8                      ; 前段：原串 [0, pos)
+    mov r9, [si_pos]
+.si_pre:
+    cmp r8, r9
+    jae .si_pre_done
+    mov rsi, [si_src]
+    mov ax, [rsi + 2 + r8 * 2]
+    mov rdi, [si_out]
+    mov [rdi + 2 + r8 * 2], ax
+    inc r8
+    jmp .si_pre
+.si_pre_done:
+    xor r8, r8                      ; 中段：插入串整段
+.si_mid:
+    cmp r8, [si_n2]
+    jae .si_mid_done
+    mov rsi, [si_ins]
+    mov ax, [rsi + 2 + r8 * 2]
+    mov rdi, [si_out]
+    mov rcx, [si_pos]
+    add rcx, r8
+    mov [rdi + 2 + rcx * 2], ax
+    inc r8
+    jmp .si_mid
+.si_mid_done:
+    mov r8, [si_pos]                ; 后段：原串 [pos, n1)，往后挪 n2
+.si_post:
+    cmp r8, [si_n1]
+    jae .si_post_done
+    mov rsi, [si_src]
+    mov ax, [rsi + 2 + r8 * 2]
+    mov rdi, [si_out]
+    mov rcx, r8
+    add rcx, [si_n2]
+    mov [rdi + 2 + rcx * 2], ax
+    inc r8
+    jmp .si_post
+.si_post_done:
+    mov rax, 2                      ; 串
+    mov rdx, [si_out]
     call push_val
     inc rbx
     jmp .loop
@@ -8537,6 +8637,59 @@ run_prog_kana_file_test:
     jmp put_nl64
 .miss:
     mov rsi, line_progkfile_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包从串的中间插进一段字
+; ======================================================================
+;
+; 这是 Carthamus 那三件（程序形态、文本缓冲区、区间读写）里「区间读写」的第一块。它压的
+; 东西与前面几条都不一样：前面那些证明包能拿到东西、能画出来、能写回去，而这一条证明包
+; 能改一样东西 —— 而且改出来的那份是新的，原来那份不动。
+;
+; 判据是两行读数，缺一不可：包交给宿主打出来的那一串（YunXYZooka），以及它返回的长度
+; （九）。只看长度不够 —— 一个原样返回原串的实现也给得出九，只要插入串恰好三个码元；
+; 只看那一串也不够 —— 一个长度算错的实现照样能打出对的字。两行一起才说得清「插进去了，
+; 而且长度跟着变」。
+run_prog_strins_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_ins
+    mov r8, 3
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progins
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progins_bad
     call puts64
     ret
 
@@ -21085,6 +21238,13 @@ myon_dbg_c: dq 0
 ; slurp 拼出来的路径（α:/ + 参数）与它交出去的串。
 slurp_path: times 520 dw 0
 slurp_dbg: dq 0
+si_src: dq 0
+si_ins: dq 0
+si_pos: dq 0
+si_n1: dq 0
+si_n2: dq 0
+si_nt: dq 0
+si_out: dq 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
@@ -21190,6 +21350,7 @@ bi_name_slurp: dw 0x0073, 0x006C, 0x0075, 0x0072, 0x0070
 bi_name_save: dw 0x0073, 0x0061, 0x0076, 0x0065
 bi_name_list: dw 0x006C, 0x0069, 0x0073, 0x0074
 bi_name_remove: dw 0x0072, 0x0065, 0x006D, 0x006F, 0x0076, 0x0065
+bi_name_strins: dw 0x0073, 0x0074, 0x0072, 0x0069, 0x006E, 0x0073
 builtin_table:
     dq 3
     dq bi_name_len
@@ -21239,6 +21400,9 @@ builtin_table:
     dq 6
     dq bi_name_remove
     dq exec.op_remove
+    dq 6
+    dq bi_name_strins
+    dq exec.op_strins
     dq 0
     dq 0
     dq 0
@@ -21576,6 +21740,9 @@ name_win: dw 0x0077, 0x0069, 0x006E
 name_textline: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x006C, 0x0069, 0x006E, 0x0065
 name_kana: dw 0x006B, 0x0061, 0x006E, 0x0061
 name_kanafile: dw 0x006B, 0x0061, 0x006E, 0x0061, 0x0066, 0x0069, 0x006C, 0x0065
+name_ins: dw 0x0069, 0x006E, 0x0073
+line_progins: db "Yunooka: prog ins -> ", 0
+line_progins_bad: db "Yunooka: prog ins missing", 0
 line_progkfile: db "Yunooka: progkfile ", 0
 line_progkfile_bad: db "Yunooka: progkfile missing", 0
 line_progkana: db "Yunooka: progkana ", 0
