@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 219
+stage2_sectors equ 220
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1100,6 +1100,8 @@ long_entry:
     call run_glyph_hand_test
     ; 一行三个码位，宽度按数据推进 —— 渲染层第一次画任意码位。
     call run_text16_test
+    ; 宿主那条文本口：内嵌表里没有的码位回落到位图字库，而推进按宽度。
+    call run_utf16_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5672,6 +5674,84 @@ run_text16_test:
     mov rsi, line_text16_3
     call puts64
     mov rax, [tx_s3]
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_render_miss
+    call puts64
+    ret
+
+; 判据：宿主那条文本口也能画任意码位 —— 内嵌表里没有的，回落到盘上字库。
+;
+; draw_utf16 的串是「u16 码元数 + 码元」，所以造一个 [2, 0x3042, 0x3044] 的缓冲。
+;
+; 判据两段：左十六列 42 格、右十六列 21 格。段二非零是「按宽度推进」的证据 —— 内嵌表那一
+; 档固定推进八列，而假名是十六列；不按返回宽度推进的话第二个字会压在第一个上，段二只剩
+; 右半边。而段一 42 说第一个字本身画对了：它来自盘上的字库，不是内嵌表。
+run_utf16_test:
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+    mov rdi, 20
+    mov rsi, 100
+    mov rdx, 40
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+    mov rdi, 20
+    mov rsi, 100
+    lea rdx, [utf16_line]
+    mov r8b, 0x2F
+    call draw_utf16
+    mov qword [ut_s1], 0
+    mov qword [ut_s2], 0
+    mov qword [ut_row], 0
+.row:
+    mov rax, [ut_row]
+    cmp rax, 16
+    jae .print
+    mov qword [ut_col], 0
+.col:
+    mov rax, [ut_col]
+    cmp rax, 32
+    jae .next_row
+    mov rdi, 20
+    add rdi, rax
+    mov rsi, [ut_row]
+    add rsi, 100
+    call read_pixel
+    test rax, rax
+    jz .next_col
+    mov rax, [ut_col]
+    cmp rax, 16
+    jb .s1
+    inc qword [ut_s2]
+    jmp .next_col
+.s1:
+    inc qword [ut_s1]
+.next_col:
+    inc qword [ut_col]
+    jmp .col
+.next_row:
+    inc qword [ut_row]
+    jmp .row
+.print:
+    mov rsi, line_utf16
+    call puts64
+    mov rax, [ut_s1]
+    call put_num64
+    mov rsi, line_utf16_2
+    call puts64
+    mov rax, [ut_s2]
     call put_num64
     call put_nl64
     ret
@@ -18904,6 +18984,7 @@ draw_glyph16w:
 draw_one:
     push rax
     push r10
+    mov qword [draw_w], 8          ; 默认八宽：内嵌表那几个都是八列
     movzx eax, ax
     ; 小写折成大写：这一版字体只有大写 26 个。折在这一层是它该做的事 —— 一个只有大写的
     ; 字体把 a 画成 A；若留给每个调用者自己转，就变成每处调用都要记得转，而漏掉的那一处
@@ -18926,7 +19007,7 @@ draw_one:
     jb .bmp_only
     sub rax, 0x1D100
     cmp rax, 3
-    ja .out
+    ja .miss
     shl rax, 3
     lea r10, [font_marks]
     add r10, rax
@@ -18959,13 +19040,13 @@ draw_one:
     pop r11
     pop rcx
     cmp ax, '0'
-    jb .out
+    jb .miss
     cmp ax, '9'
     jbe .digit
     cmp ax, 'A'
-    jb .out
+    jb .miss
     cmp ax, 'Z'
-    ja .out
+    ja .miss
     sub rax, 'A'
     shl rax, 3
     lea r10, [font_letters]
@@ -18979,9 +19060,42 @@ draw_one:
 .draw:
     mov rdx, r10
     call draw_glyph
+    jmp .out
+.miss:
+    ; 内嵌表里没有这个码点：回落到位图字库。
+    ;
+    ; 内嵌的二十六字母与八个标点是快路径，字库是完整的那一层。两档尺寸不同（八行与十六行），
+    ; 这是过渡形态 —— 统一到十六行是 Phaethon 那一格的事。而在那之前，一条「假名画不出来」
+    ; 的界面比一条「尺寸不一致」的界面差得远：前者缺一块能力，后者只是不好看。
+    ;
+    ; 三个值先落内存：font_glyph_of 会调 ata_read，而那一层不保存任何 callee-saved 寄存器。
+    ; 猜它守规矩的代价在这一层已经付过一次。
+    mov [draw_c], r8b
+    mov [draw_xx], rdi
+    mov [draw_yy], rsi
+    mov rdi, rax
+    call font_glyph_of
+    test rax, rax
+    jz .miss_quiet
+    mov rdx, rax
+    movzx ecx, byte [rax - 1]
+    mov [draw_w], rcx
+    mov rdi, [draw_xx]
+    mov rsi, [draw_yy]
+    mov r8b, [draw_c]
+    cmp qword [draw_w], 8
+    jne .miss_wide
+    call draw_glyph16
+    jmp .out
+.miss_wide:
+    call draw_glyph16w
+    jmp .out
+.miss_quiet:
+    mov qword [draw_w], 8
 .out:
     pop r10
     pop rax
+    mov eax, [draw_w]              ; 返回这一格占了几列，调用者据此推进
     ret
 
 draw_text:
@@ -19104,7 +19218,7 @@ draw_utf16:
     call draw_one
     pop r11
     pop rcx
-    add r9, 8
+    add r9, rax                    ; 八宽推进八、十六宽推进十六 —— 宽度是数据
     add r11, 2
     dec ecx
     jmp .loop
@@ -20945,6 +21059,15 @@ dt_i:        dq 0
 dt_done:     dq 0
 dt_bit:      dq 0
 dt_w:        dq 0
+draw_w:      dq 0
+draw_c:      dq 0
+draw_xx:     dq 0
+draw_yy:     dq 0
+ut_s1:       dq 0
+ut_s2:       dq 0
+ut_row:      dq 0
+ut_col:      dq 0
+utf16_line:  dw 2, 0x3042, 0x3044
 tx_drawn:    dq 0
 tx_s1:       dq 0
 tx_s2:       dq 0
@@ -21031,6 +21154,8 @@ line_glyph_hand: db "Yunooka: glyph hand infont=", 0
 line_text16: db "Yunooka: text16 wide=", 0
 line_text16_2: db " narrow=", 0
 line_text16_3: db " wide2=", 0
+line_utf16: db "Yunooka: utf16 a=", 0
+line_utf16_2: db " b=", 0
 line_glyph_rows: db " rows=", 0
 line_glyph_same: db " same=", 0
 line_glyph_diff: db " diff=", 0
