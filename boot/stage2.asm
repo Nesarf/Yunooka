@@ -5541,7 +5541,10 @@ glyph_scale:
     mov [gs_n], rsi
     mov [gs_dst], rdx
     cvtsi2sd xmm2, rcx
-    divsd xmm2, [const_upm]         ; n / 1024，一步算好，循环里不再除
+    divsd xmm2, [const_upm]         ; 宽 / 1024
+    cvtsi2sd xmm3, r8
+    divsd xmm3, [const_upm]         ; 高 / 1024 —— 两个因子分开算。字形的高度总是十六，
+    ; 而宽度是数据（八宽、十六宽）；一个数同时管两轴，八宽那个字形会被压成一半高。
     mov qword [gs_i], 0
 .gs_loop:
     mov rcx, [gs_i]
@@ -5569,7 +5572,7 @@ glyph_scale:
     sub rax, 1024                  ; UPM 减 y：坐标空间是一千零二十四，不是一千
     neg rax
     cvtsi2sd xmm0, rax
-    mulsd xmm0, xmm2
+    mulsd xmm0, xmm3
     addsd xmm0, [const_half]
     cvttsd2si rbx, xmm0
     mov [gs_y], rbx
@@ -5605,6 +5608,7 @@ run_glyph_scale_test:
     mov rsi, 4
     lea rdx, [scale_verts]
     mov rcx, 16
+    mov r8, 16
     call glyph_scale
     lea rdi, [scale_verts]
     mov rsi, 4
@@ -5688,8 +5692,19 @@ run_glyph_scale_test:
 ;
 ; 三个数：same 256、diff 0、lit 42。前两个是逐格比较的结果；第三个不可省 —— 没有它，
 ; 一个「两边都全暗」的实现同样报 same 256，而那不是这条路走通了，是两边都空。
+; 判据：描述文件里每一个真字形，渲染出来与它的位图逐格相同。
+;
+; 前两行是样本（曲线与菱形），跳过。第三行往后每一行是「码点:命令串」：收成顶点、按这个
+; 字形自己的宽度缩放、填，再与 font.hmft 里同一个码点的位图逐格比。每个字形一行读数：
+; 码点、一致的格数、不同的格数、位图里亮的格数。
+;
+; 三个字符而不是一个，因为形状的多样性才是填充器最容易出错的地方 —— 有洞的、细笔画的、
+; 八宽的。一个字符全中只说明那一个形状对。「位图亮」那个数把它钉住：没有它，一个两边都
+; 全暗的实现同样报「一致」，那不是走通了，是两边都空。
+;
+; 宽度从条目里读（位图地址前一个字节），据此决定缩放的目标边长与比较的列数 —— 一个只认
+; 十六宽的实现过得了前两个字形，过不了八宽那一个。
 run_glyph_render_test:
-    ; 一、找第三行（前两行是样本）
     lea rdi, [fs_glyph_desc_path]
     call fs_open_path
     test rax, rax
@@ -5698,27 +5713,65 @@ run_glyph_render_test:
     shr r12, 1
     xor r13, r13
     mov qword [gr_lines], 0
-.third:
+.skip:
+    cmp qword [gr_lines], 2
+    jae .open_font
     cmp r13, r12
     jae .miss
     mov rsi, [last_addr]
     mov ax, [rsi + r13 * 2]
     inc r13
     cmp ax, 10
-    jne .third
+    jne .skip
     inc qword [gr_lines]
-    cmp qword [gr_lines], 2
-    jb .third
+    jmp .skip
+.open_font:
+    ; 描述的内容指针要先存下来：fs_open_path 打开字库时会把 last_addr 换掉，
+    ; 而后面每一行还要往描述里读。第一次跑就是这样死的 —— 它拿到的是字库的内容，
+    ; 码点解析成一个不存在的值，font_glyph_of 返回零。
+    mov rax, [last_addr]
+    mov [gr_desc], rax
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .line
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.line:
+    cmp r13, r12
+    jae .done
+    mov rsi, [gr_desc]
+    ; 一、行首四位十六进制是码点
+    xor rbx, rbx
+    mov rcx, 4
+.hex4:
+    movzx eax, word [rsi + r13 * 2]
+    inc r13
+    cmp ax, '9'
+    jbe .dig
+    sub ax, 'A' - 10
+    jmp .acc
+.dig:
+    sub ax, '0'
+.acc:
+    shl rbx, 4
+    or rbx, rax
+    dec rcx
+    jnz .hex4
+    mov [gr_cp], rbx
+    ; 二、冒号之后是命令串
 .colon:
     cmp r13, r12
     jae .miss
-    mov rsi, [last_addr]
     mov ax, [rsi + r13 * 2]
     inc r13
     cmp ax, ':'
     jne .colon
-    ; 二、命令串收成顶点
-    mov rdi, [last_addr]
+    mov rdi, [gr_desc]
     lea rdi, [rdi + r13 * 2]
     mov rsi, r12
     sub rsi, r13
@@ -5728,15 +5781,24 @@ run_glyph_render_test:
     mov [gr_verts], rax
     cmp rax, 0
     jle .miss
-    ; 三、缩放十六、清场、填
+    ; 三、同一个码点的位图与它的宽度
+    mov rdi, [gr_cp]
+    call font_glyph_of
+    test rax, rax
+    jz .miss
+    mov [gr_bitmap], rax
+    movzx ecx, byte [rax - 1]
+    mov [gr_w], rcx
+    ; 四、按宽度缩放、清场、填
     lea rdi, [glyph_verts]
-    mov rsi, rax
+    mov rsi, [gr_verts]
     lea rdx, [scale_verts]
-    mov rcx, 16
+    mov rcx, [gr_w]
+    mov r8, 16
     call glyph_scale
-    mov rdi, 0
-    mov rsi, 0
-    mov rdx, 16
+    xor rdi, rdi
+    xor rsi, rsi
+    mov rdx, [gr_w]
     mov rcx, 16
     xor r8, r8
     call clear_rect
@@ -5744,26 +5806,7 @@ run_glyph_render_test:
     mov rsi, [gr_verts]
     mov dl, 0x2F
     call fill_poly
-    mov [gr_rows], rax
-    ; 四、按码点取同一个字形的位图
-    lea rdi, [fs_font_path]
-    call fs_open_path
-    test rax, rax
-    jz .miss
-    cmp qword [font_head], 0
-    jne .font_ready
-    mov rdi, r15
-    call font_open
-    test rax, rax
-    jz .miss
-.font_ready:
-    mov rdi, 0x3042
-    call font_glyph_of
-    test rax, rax
-    jz .miss
-    mov [gr_bitmap], rax
-
-    ; 五、逐格比较。位图是十六宽，每行两字节；第 0 行在顶上，与屏幕同向。
+    ; 五、逐格比较
     mov qword [gr_same], 0
     mov qword [gr_diff], 0
     mov qword [gr_lit], 0
@@ -5771,19 +5814,20 @@ run_glyph_render_test:
 .row:
     mov rax, [gr_row]
     cmp rax, 16
-    jae .done
+    jae .print
     mov qword [gr_col], 0
 .col:
     mov rax, [gr_col]
-    cmp rax, 16
+    cmp rax, [gr_w]
     jae .next_row
-    ; 位图的这一位：行乘二 + 列除八，再按 7-(列模八) 取
     mov rdi, [gr_bitmap]
+    mov rax, [gr_w]
+    shr rax, 3
     mov rcx, [gr_row]
-    shl rcx, 1
-    mov rbx, rax
-    shr rbx, 3
-    add rcx, rbx
+    imul rcx, rax
+    mov rax, [gr_col]
+    shr rax, 3
+    add rcx, rax
     movzx eax, byte [rdi + rcx]
     mov rcx, [gr_col]
     and rcx, 7
@@ -5793,15 +5837,14 @@ run_glyph_render_test:
     shr eax, cl
     and eax, 1
     mov [gr_bit], rax
-    ; 屏幕上这一格，归一成亮与暗
     mov rdi, [gr_col]
     mov rsi, [gr_row]
     call read_pixel
     xor rbx, rbx
     test rax, rax
-    jz .norm_done
+    jz .norm
     mov rbx, 1
-.norm_done:
+.norm:
     cmp rbx, [gr_bit]
     je .same
     inc qword [gr_diff]
@@ -5818,16 +5861,12 @@ run_glyph_render_test:
 .next_row:
     inc qword [gr_row]
     jmp .row
-.done:
-    mov rsi, line_glyph_render
+.print:
+    mov rsi, line_glyph_cmp
     call puts64
-    mov rax, [gr_verts]
-    call put_num64
-    mov rsi, line_glyph_rows
-    call puts64
-    mov rax, [gr_rows]
-    call put_num64
-    mov rsi, line_glyph_same
+    mov rax, [gr_cp]
+    call put_hex64
+    mov rsi, line_space
     call puts64
     mov rax, [gr_same]
     call put_num64
@@ -5840,6 +5879,16 @@ run_glyph_render_test:
     mov rax, [gr_lit]
     call put_num64
     call put_nl64
+.next_line:
+    cmp r13, r12
+    jae .done
+    mov rsi, [gr_desc]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, 10
+    jne .next_line
+    jmp .line
+.done:
     ret
 .miss:
     mov rsi, line_glyph_render_miss
@@ -20589,6 +20638,9 @@ gr_lit:      dq 0
 gr_row:      dq 0
 gr_col:      dq 0
 gr_bit:      dq 0
+gr_w:        dq 0
+gr_cp:       dq 0
+gr_desc:     dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
@@ -20662,7 +20714,7 @@ line_glyph_scale: db "Yunooka: glyph scale rows=", 0
 line_glyph_pixels: db " pixels=", 0
 line_glyph_top: db " top=", 0
 line_glyph_bottom: db " bottom=", 0
-line_glyph_render: db "Yunooka: glyph render verts=", 0
+line_glyph_cmp: db "Yunooka: glyph cmp ", 0
 line_glyph_rows: db " rows=", 0
 line_glyph_same: db " same=", 0
 line_glyph_diff: db " diff=", 0
