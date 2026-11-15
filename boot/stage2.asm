@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 218
+stage2_sectors equ 219
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1098,6 +1098,8 @@ long_entry:
     call run_glyph_render_test
     ; 手写字形：字库里没有它，画出来的每一格都只能来自描述。
     call run_glyph_hand_test
+    ; 一行三个码位，宽度按数据推进 —— 渲染层第一次画任意码位。
+    call run_text16_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5528,6 +5530,153 @@ run_glyph_path_curve_test:
     ret
 .miss:
     mov rsi, line_glyph_desc_miss
+    call puts64
+    ret
+
+; 用盘上的字库画一行码位。
+;
+; 入参 rdi = 码位数组（每个 dq 一个），rsi = 个数，rdx = x，rcx = y，r8b = 颜色
+; 返回 rax = 画了几个（字库里没有的跳过，不算）。
+;
+; 宽度从条目里读（位图地址前一个字节）：八宽走 draw_glyph16，十六宽走 draw_glyph16w，
+; 而 x 按宽度推进。这一件事不能靠「都按十六走」—— 一行里八宽与十六宽会挨着（ASCII 与
+; 假名就是），按十六推进的话 ASCII 后面会多留八个空列，而多留的那八列在任何一行字上都
+; 看得出来。这是「宽度是数据」这句话在渲染层的第一次兑现：字库那一格把它写进了格式，
+; 这一格把它用出去。
+draw_text16:
+    mov [dt_cp], rdi
+    mov [dt_n], rsi
+    mov [dt_x], rdx
+    mov [dt_y], rcx
+    mov [dt_c], r8b
+    mov qword [dt_i], 0
+    mov qword [dt_done], 0
+.loop:
+    mov rax, [dt_i]
+    cmp rax, [dt_n]
+    jae .done
+    mov rdi, [dt_cp]
+    mov rdi, [rdi + rax * 8]
+    call font_glyph_of
+    test rax, rax
+    jz .next
+    mov [dt_bit], rax
+    movzx ecx, byte [rax - 1]
+    mov [dt_w], rcx
+    mov rdi, [dt_x]
+    mov rsi, [dt_y]
+    mov rdx, [dt_bit]
+    mov r8b, [dt_c]
+    cmp qword [dt_w], 8
+    jne .wide
+    call draw_glyph16
+    jmp .advance
+.wide:
+    call draw_glyph16w
+.advance:
+    mov rax, [dt_w]
+    add [dt_x], rax
+    inc qword [dt_done]
+.next:
+    inc qword [dt_i]
+    jmp .loop
+.done:
+    mov rax, [dt_done]
+    ret
+
+; 判据：一行三个码位（十六宽、八宽、十六宽），各自落在自己的列里。
+;
+; 「あ」「_」「い」都从盘上的字库取，三段的亮格数分别是 42、7、21。三个数分开报，是因为
+; 它们各自能抓一种错：
+;   段一 42 —— 起点那个字形画对了；
+;   段二 7  —— 窄的那个也画了；
+;   段三 21 —— 而它落在第三十九列而不是第四十列之外。
+;
+; 第三个数是关键：一个「x 按十六推进」的实现会把八宽那个也当十六宽推进，于是第三个字形
+; 从第 32 列起画 —— 段三（24..40）里只剩八列有内容，21 对不上。而它过得了前两段，因为
+; 前两个的位置在两种推进方式下相同。
+run_text16_test:
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+    ; 先把那一带擦干净：四十列 × 十六行
+    mov rdi, 20
+    mov rsi, 40
+    mov rdx, 40
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+    lea rdi, [text_cps]
+    mov rsi, 3
+    mov rdx, 20
+    mov rcx, 40
+    mov r8b, 0x2F
+    call draw_text16
+    mov [tx_drawn], rax
+    ; 三段各数一次
+    mov qword [tx_s1], 0
+    mov qword [tx_s2], 0
+    mov qword [tx_s3], 0
+    mov qword [tx_row], 0
+.row:
+    mov rax, [tx_row]
+    cmp rax, 16
+    jae .print
+    mov qword [tx_col], 0
+.col:
+    mov rax, [tx_col]
+    cmp rax, 40
+    jae .next_row
+    mov rdi, 20
+    add rdi, rax
+    mov rsi, [tx_row]
+    add rsi, 40                     ; 那一行画在 y=40 起：读的时候要加回去，否则读的是顶上那一片空
+    call read_pixel
+    test rax, rax
+    jz .next_col
+    mov rax, [tx_col]
+    cmp rax, 16
+    jb .s1
+    cmp rax, 24
+    jb .s2
+    inc qword [tx_s3]
+    jmp .next_col
+.s1:
+    inc qword [tx_s1]
+    jmp .next_col
+.s2:
+    inc qword [tx_s2]
+.next_col:
+    inc qword [tx_col]
+    jmp .col
+.next_row:
+    inc qword [tx_row]
+    jmp .row
+.print:
+    mov rsi, line_text16
+    call puts64
+    mov rax, [tx_s1]
+    call put_num64
+    mov rsi, line_text16_2
+    call puts64
+    mov rax, [tx_s2]
+    call put_num64
+    mov rsi, line_text16_3
+    call puts64
+    mov rax, [tx_s3]
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_render_miss
     call puts64
     ret
 
@@ -20787,6 +20936,22 @@ gh_rows:     dq 0
 gh_pixels:   dq 0
 gh_row:      dq 0
 gh_col:      dq 0
+dt_cp:       dq 0
+dt_n:        dq 0
+dt_x:        dq 0
+dt_y:        dq 0
+dt_c:        dq 0
+dt_i:        dq 0
+dt_done:     dq 0
+dt_bit:      dq 0
+dt_w:        dq 0
+tx_drawn:    dq 0
+tx_s1:       dq 0
+tx_s2:       dq 0
+tx_s3:       dq 0
+tx_row:      dq 0
+tx_col:      dq 0
+text_cps:    dq 0x3042, 0x005F, 0x3044
 gr_desc:     dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
@@ -20863,6 +21028,9 @@ line_glyph_top: db " top=", 0
 line_glyph_bottom: db " bottom=", 0
 line_glyph_cmp: db "Yunooka: glyph cmp ", 0
 line_glyph_hand: db "Yunooka: glyph hand infont=", 0
+line_text16: db "Yunooka: text16 wide=", 0
+line_text16_2: db " narrow=", 0
+line_text16_3: db " wide2=", 0
 line_glyph_rows: db " rows=", 0
 line_glyph_same: db " same=", 0
 line_glyph_diff: db " diff=", 0
