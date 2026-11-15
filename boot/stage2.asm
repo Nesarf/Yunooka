@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 199
+stage2_sectors equ 201
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1042,6 +1042,8 @@ long_entry:
     call run_claim_table_test
     ; 字形描述：命令串读得出来 —— 数出几条命令、几个数字。
     call run_glyph_desc_test
+    ; 第二行收成顶点数组：M/L 各一个点，Z 或行尾停。
+    call run_glyph_path_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -4895,6 +4897,10 @@ run_glyph_desc_test:
     jae .done
     mov rsi, [last_addr]
     mov ax, [rsi + r13 * 2]
+    cmp ax, 10
+    je .done                        ; 一行就够：盘上现在有两行，第二行归顶点那一格
+    cmp ax, 13
+    je .done
     cmp ax, 'M'
     je .is_cmd
     cmp ax, 'L'
@@ -4928,6 +4934,196 @@ run_glyph_desc_test:
     mov rsi, line_space
     call puts64
     mov rax, r15
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_desc_miss
+    call puts64
+    ret
+
+; 把一段命令串收成顶点数组。
+;
+; 入参 rdi = 命令串起点（UTF-16 码元指针），rsi = 剩余码元数
+;      rdx = 顶点数组（每点八字节：低 32 位 x、高 32 位 y），rcx = 能放几个
+; 返回 rax = 顶点数；-1 表示放不下。超限不填 —— 与填充器同一条规则。
+;
+; 只认 M / L / Z 与十进制数，遇 Z 或行尾停，空白与逗号跳过。C 与它后面那六个数字被
+; 逐个跳过但不收顶点：曲线要先细分成折线才能填，而细分是下一格的事。所以这个例程收的
+; 是「能填的那一部分」，返回值与判据一起把这件事说清楚。
+;
+; 顶点是整数：fill_poly 吃整数坐标。字形描述那一千单位空间里可以有小数，而把一千单位
+; 缩放成十六像素是后来的事 —— 这一格只把文字变成点。
+glyph_path:
+    mov [gp_p], rdi
+    mov [gp_left], rsi
+    mov [gp_v], rdx
+    mov [gp_cap], rcx
+    mov qword [gp_n], 0
+.gp_loop:
+    cmp qword [gp_left], 0
+    jle .gp_done
+    mov rax, [gp_p]
+    movzx eax, word [rax]
+    cmp ax, ' '
+    je .gp_skip
+    cmp ax, ','
+    je .gp_skip
+    cmp ax, 10
+    je .gp_done
+    cmp ax, 13
+    je .gp_done
+    cmp ax, 'Z'
+    je .gp_done
+    cmp ax, 'M'
+    je .gp_vert
+    cmp ax, 'L'
+    je .gp_vert
+    jmp .gp_skip                    ; C 与它那六个数字走这里：跳过，不收
+.gp_skip:
+    add qword [gp_p], 2
+    dec qword [gp_left]
+    jmp .gp_loop
+.gp_vert:
+    add qword [gp_p], 2
+    dec qword [gp_left]
+    ; 字母与数字之间还有一个空白，先跳过去再解析。
+    ;
+    ; 这两行是判据逼出来的：第一版吃完字母就直接解析，指针停在那个空格上，而 parse_decimal
+    ; 遇到非数字返回零、消耗零个码元 —— 于是每个顶点都成了 (0, 后面那个数)。判据报的是
+    ; 首 (0,500)、尾 (0,0)：错的不在解析器，在这里少跳了一步。
+    call gp_skip_sep
+    mov rax, [gp_n]
+    cmp rax, [gp_cap]
+    jae .gp_over
+    ; x
+    mov rdi, [gp_p]
+    mov rcx, [gp_left]
+    call parse_decimal
+    mov rdx, rax                    ; 用掉几个码元，先留一份
+    cvttsd2si rbx, xmm0
+    mov [gp_x], rbx
+    shl rax, 1
+    add [gp_p], rax
+    sub qword [gp_left], rdx
+    call gp_skip_sep
+    ; y
+    mov rdi, [gp_p]
+    mov rcx, [gp_left]
+    call parse_decimal
+    mov rdx, rax
+    cvttsd2si rbx, xmm0
+    mov [gp_y], rbx
+    shl rax, 1
+    add [gp_p], rax
+    sub qword [gp_left], rdx
+    ; 存点
+    mov rcx, [gp_n]
+    mov rdi, [gp_v]
+    mov rbx, [gp_x]
+    mov [rdi + rcx * 8], ebx
+    mov rbx, [gp_y]
+    mov [rdi + rcx * 8 + 4], ebx
+    inc qword [gp_n]
+    jmp .gp_loop
+.gp_over:
+    mov rax, -1
+    ret
+.gp_done:
+    mov rax, [gp_n]
+    ret
+
+; 跳过空白与逗号。改 gp_p 与 gp_left，不返回什么。
+gp_skip_sep:
+.s:
+    cmp qword [gp_left], 0
+    jle .done
+    mov rax, [gp_p]
+    movzx eax, word [rax]
+    cmp ax, ' '
+    je .step
+    cmp ax, ','
+    je .step
+    cmp ax, 10
+    je .step
+    cmp ax, 13
+    je .step
+    jmp .done
+.step:
+    add qword [gp_p], 2
+    dec qword [gp_left]
+    jmp .s
+.done:
+    ret
+
+; 判据：菱形那一行收成四个顶点，首尾各报一个点。
+;
+; 第二行是 25C6:M 500,0 L 1000,500 L 500,1000 L 0,500 Z —— 四条 M/L、四个顶点。判据读
+; 三个数：verts 说每个 M/L 都收了一个点；first 与 last 说收进来的是坐标而不是命令的个数。
+; 首点 (500,0)、尾点 (0,500)，两个都不为零又互不相同 —— 一个「把数字都收进来但顺序读错」
+; 的实现给得出四，给不出这两个点。
+run_glyph_path_test:
+    lea rdi, [fs_glyph_desc_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r12, rbx
+    shr r12, 1                      ; 字节数换成码元数
+    xor r13, r13
+.next_line:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, 10
+    jne .next_line
+.colon:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, ':'
+    jne .colon
+    mov rdi, [last_addr]
+    lea rdi, [rdi + r13 * 2]
+    mov rsi, r12
+    sub rsi, r13
+    lea rdx, [glyph_verts]
+    mov rcx, 16
+    call glyph_path
+    mov [gp_test_n], rax
+
+    mov rsi, line_glyph_path
+    call puts64
+    mov rax, [gp_test_n]
+    call put_num64
+    mov rsi, line_glyph_first
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 4]
+    call put_num64
+    mov rsi, line_glyph_last
+    call puts64
+    mov rcx, [gp_test_n]
+    dec rcx
+    shl rcx, 3
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + rcx]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    mov rcx, [gp_test_n]
+    dec rcx
+    shl rcx, 3
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + rcx + 4]
     call put_num64
     call put_nl64
     ret
@@ -19649,6 +19845,15 @@ fill_zig_n:  dq 0
 fill_pbase:  dq 0
 fill_pi:     dq 0
 ; 填充那一格的读数与它自己的几个游标。
+gp_p:        dq 0
+gp_left:     dq 0
+gp_v:        dq 0
+gp_cap:      dq 0
+gp_n:        dq 0
+gp_x:        dq 0
+gp_y:        dq 0
+gp_test_n:   dq 0
+glyph_verts: times 16 dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
@@ -19712,6 +19917,9 @@ line_claim_tab_saved: db "Yunooka: claim table saved ", 0
 line_claim_tab_fail: db "Yunooka: claim table failed", 13, 10, 0
 line_glyph_desc: db "Yunooka: glyph desc cmds=", 0
 line_glyph_desc_miss: db "Yunooka: glyph desc missing", 13, 10, 0
+line_glyph_path: db "Yunooka: glyph path verts=", 0
+line_glyph_first: db " first=", 0
+line_glyph_last: db " last=", 0
 line_fill_y150: db "Yunooka: fill hits y150=", 0
 line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
