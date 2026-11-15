@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 204
+stage2_sectors equ 206
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -64,6 +64,54 @@ mailbox_sectors equ 4
 ; 一、实模式：读种子、验魔数
 ; ======================================================================
 stage2:
+    jmp stage2_go
+
+; 实模式直接够得着的那几样 —— 它们必须住在段内前 64 KB。
+;
+; 这不是排版偏好，是 disp16 的宽度：实模式的 `mov si, 标签` 与 `mov [标签], al` 都只带
+; 十六位位移，段限也硬在 64 KB。第二段的正文已经长到一百零五 KB，这一段数据要是留在文件
+; 末尾（它原来就在那里），偏移会被截断 —— 那时它写进的是别人的内存，读出来的是机器码，
+; 而症状是「种子魔数不对」或者「盘号是垃圾」，看起来毫不相干。
+;
+; 所以它们跟着入口走：`jmp` 跳过，正文照旧。这一格正是因为第二段长过 64 KB 才把这件事
+; 逼出来 —— build 的那条检查一直在数被 mov si 引用的标签，现在它数到了。
+drive:      db 0
+mbox_save:  db 0
+mbox_carry: db 0
+seed_magic: db "HMYRB"
+mbox_magic: db "YUNOMBX", 0
+align 2
+dap:    db 0x10, 0
+dap_count:
+    dw 64
+dap_off:
+    dw 0x8000
+dap_seg:
+    dw 0x0000
+dap_lba:
+    dd 9
+    dd 0
+
+; GDT 也得在 64 KB 之内 —— lgdt 的位移同样是十六位，被截断之后它加载的是一段垃圾，
+; 而垃圾 GDT 的症状是「置完 PE 就没了」：不打印、不报错、也不重启，和当初那堵 64 KB 墙
+; 一模一样。所以表与那六个字节的描述符一起搬过来。
+;
+; 表里必须有两个代码段描述符，这是更早一次踩出来的：一开始只有一个 L=1 的代码段，于是刚
+; 置完 CR0.PE 就拿它远跳 —— 而 L=1 的段在还没打开 EFER.LME 时是未定义的，CPU 不是报错
+; 而是挂住，串口停在远跳之前那一个观测字节上，看不出原因。所以：进保护模式用 0x08
+; （D=1, L=0），进长模式用 0x18（D=0, L=1）。
+align 8
+gdt:
+    dq 0x0000000000000000         ; 0x00 空
+    dq 0x00CF9A000000FFFF         ; 0x08 32 位代码：G=1, D=1, L=0
+    dq 0x00CF92000000FFFF         ; 0x10 数据：G=1, D=1
+    dq 0x00AF9A000000FFFF         ; 0x18 64 位代码：G=1, D=0, L=1
+gdt_end:
+gdt_desc:
+    dw gdt_end - gdt - 1
+    dd gdt
+
+stage2_go:
     cli
     ; 段基址现在是 0x1000，不是 0。主体住在 0x10000，而实模式的 `mov si, 标签` 只
     ; 取低 16 位 —— 0x10000 的低 16 位正好是 0，所以 ds = 0x1000 时那些标签的低 16 位
@@ -1046,6 +1094,8 @@ long_entry:
     call run_glyph_path_test
     ; 曲线细分：八段、中点是算出来的、终点就是 P3。
     call run_glyph_curve_test
+    ; 带曲线的一行：两个直线点加八个细分点，合起来是一条能填的多边形。
+    call run_glyph_path_curve_test
     ; 缩放：一千单位的下半方块变成十六像素，亮下面八行。
     call run_glyph_scale_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
@@ -4983,7 +5033,9 @@ glyph_path:
     je .gp_vert
     cmp ax, 'L'
     je .gp_vert
-    jmp .gp_skip                    ; C 与它那六个数字走这里：跳过，不收
+    cmp ax, 'C'
+    je .gp_curve
+    jmp .gp_skip                    ; 别的字符一个一个跳过：注释、空白、小写
 .gp_skip:
     add qword [gp_p], 2
     dec qword [gp_left]
@@ -5029,6 +5081,81 @@ glyph_path:
     mov rbx, [gp_y]
     mov [rdi + rcx * 8 + 4], ebx
     inc qword [gp_n]
+    jmp .gp_loop
+.gp_curve:
+    ; C 后面是六个数字：两个控制点与终点。起点是最后一个已收的顶点 —— 曲线从前一个点长
+    ; 出来，整段路径就是这样长起来的。没有前一个点时（C 出现在 M 之前）这一段无处可长，
+    ; 于是逐字符跳过它的数字：不收点，也别让那六个数去冒充别的命令。
+    add qword [gp_p], 2
+    dec qword [gp_left]
+    call gp_skip_sep
+    cmp qword [gp_n], 0
+    je .gp_skip
+    mov rax, [gp_n]
+    dec rax
+    shl rax, 3
+    mov rdi, [gp_v]
+    movsxd rbx, dword [rdi + rax]
+    cvtsi2sd xmm0, rbx
+    movsd [curve_dx], xmm0
+    movsxd rbx, dword [rdi + rax + 4]
+    cvtsi2sd xmm0, rbx
+    movsd [curve_dy], xmm0
+    mov qword [gp_k], 0
+.gp_six:
+    cmp qword [gp_k], 6
+    jae .gp_six_done
+    mov rdi, [gp_p]
+    mov rcx, [gp_left]
+    call parse_decimal
+    mov rdx, rax
+    cvttsd2si rbx, xmm0
+    mov rcx, [gp_k]
+    lea rdi, [curve_six]
+    mov [rdi + rcx * 8], rbx
+    shl rax, 1
+    add [gp_p], rax
+    sub qword [gp_left], rdx
+    call gp_skip_sep
+    inc qword [gp_k]
+    jmp .gp_six
+.gp_six_done:
+    lea rsi, [curve_six]
+    mov qword [gp_k], 0
+.gp_fill:
+    mov rcx, [gp_k]
+    cmp rcx, 3
+    jae .gp_curve_fill
+    mov rbx, rcx
+    shl rbx, 4                      ; 六个数每个八字节、两个一组，所以是 k 乘十六
+    movsxd rax, dword [rsi + rbx]
+    cvtsi2sd xmm0, rax
+    lea rdi, [curve_dx]
+    mov rcx, [gp_k]
+    inc rcx
+    movsd [rdi + rcx * 8], xmm0
+    mov rcx, [gp_k]
+    mov rbx, rcx
+    shl rbx, 4
+    movsxd rax, dword [rsi + rbx + 8]
+    cvtsi2sd xmm0, rax
+    lea rdi, [curve_dy]
+    mov rcx, [gp_k]
+    inc rcx
+    movsd [rdi + rcx * 8], xmm0
+    inc qword [gp_k]
+    jmp .gp_fill
+.gp_curve_fill:
+    mov rax, [gp_n]
+    add rax, 8
+    cmp rax, [gp_cap]
+    ja .gp_over                     ; 放不下就整体放弃：半条曲线比没有更糟
+    mov rcx, [gp_n]
+    mov rdi, [gp_v]
+    lea rdi, [rdi + rcx * 8]
+    mov rcx, 8
+    call glyph_curve
+    add [gp_n], rax
     jmp .gp_loop
 .gp_over:
     mov rax, -1
@@ -5278,6 +5405,86 @@ run_glyph_curve_test:
     movsxd rax, dword [rdi + 7 * 8 + 4]
     call put_num64
     call put_nl64
+    ret
+
+; 判据：带曲线的那一行收成一串点 —— 两个直线点加八个细分点。
+;
+; 0041:M 100,200 L 300,400 C 400,500 600,700 800,900 Z。M 与 L 各一个点，然后那条曲线
+; 从 (300,400) 长到 (800,900)，细分成八段。判据读四个数：
+;
+;   verts=10  二加八 —— 曲线真的被细分了，而不是被跳过
+;   first     (100,200)，第一个 M
+;   mid       t=1/2 那一点，512 与 612。它算出来是 512.5 与 612.5，截断之后落在 512 与
+;             612 —— 一个把六个数字顺序读错的实现给不出这两个数，因为换掉任何一个控制点
+;             都会让它们变
+;   last      (800,900)，就是 C 的终点
+;
+; 这一条与菱形那条是同一条判据的两半：菱形验「M 与 L 各收一个点」，这里验「C 长成八个
+; 点」。合起来才说得清 glyph_path 把一条描述变成一个能填的多边形。
+run_glyph_path_curve_test:
+    lea rdi, [fs_glyph_desc_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r12, rbx
+    shr r12, 1
+    xor r13, r13
+.colon:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, ':'
+    jne .colon
+    mov rdi, [last_addr]
+    lea rdi, [rdi + r13 * 2]
+    mov rsi, r12
+    sub rsi, r13
+    lea rdx, [glyph_verts]
+    mov rcx, 16
+    call glyph_path
+    mov [gp_test_n], rax
+
+    mov rsi, line_glyph_pcurve
+    call puts64
+    mov rax, [gp_test_n]
+    call put_num64
+    mov rsi, line_glyph_first
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 4]
+    call put_num64
+    mov rsi, line_glyph_mid
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 5 * 8]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 5 * 8 + 4]
+    call put_num64
+    mov rsi, line_glyph_last
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 9 * 8]
+    call put_num64
+    mov rsi, line_claim_comma
+    call puts64
+    lea rdi, [glyph_verts]
+    movsxd rax, dword [rdi + 9 * 8 + 4]
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_desc_miss
+    call puts64
     ret
 
 ; 缩放：把一千单位空间里的顶点数组变成 n 像素的顶点数组。
@@ -19645,17 +19852,11 @@ putc64:
 ; 四、数据（不分位宽，谁都在段 0 里按偏移取）
 ; ======================================================================
 [bits 16]
-drive: db 0
 ; 信箱那几样。mbox_save 存主盘号，因为 int 0x13 的盘号要从 [drive] 里取，而读信箱时
 ; 得临时把它换成 0x81 —— 读坏了不能连主盘一起不认。
-mbox_save: db 0
-mbox_carry: db 0
-mbox_magic: db "YUNOMBX", 0
-; 运行时轮询用的缓冲：一次 ata_read 读进来 512 字节。
 ;
-; 它不与 0x50000 那一块共用。那一块是启动时实模式读进来的快照，而这一块每次都是新读的。
-; 两者分开，才分得清「启动时那一份」与「刚才盘上那一份」—— 而这一格要的正是后者：
-; 一条只在启动时读的通道，与一条运行时还能读到新东西的通道，是两件不同的事。
+; drive、mbox_save、mbox_carry、mbox_magic 已经搬到文件开头（入口跳转之后）：它们是实模式
+; 用 disp16 直接寻址的，不能住在 64 KB 之外。
 mbox_buf: times 512 db 0
 ; 上一次见到的序列号。0 表示还没记过基准 —— 第一次轮询只记基准，不报新，
 ; 否则启动时那份快照会被当成一条刚到的输入。
@@ -19667,41 +19868,12 @@ mbox_serial0: dq 0
 ; 的扇区就是「这一趟别从盘上送东西」），于是「哪一趟由谁来送」变成一件可以安排的事，
 ; 而不是靠谁先等谁先得。
 mbox_head: dq 4
-seed_magic: db "HMYRB"
 
-; Disk Address Packet，16 字节。每次调用前重设 count 与 off/seg —— int 0x13 会把
-; count 改成实际读到的扇区数，也会把 lba 推进到下一批的位置。
-;
-; 头两个字节写在标签同一行，不是排版爱好：独占一行的标签在 nasm 的清单里没有地址列，
-; 而 build 的那条 64 KB 检查正是按清单里的地址查的 —— 它会把这种标签当成「查不到」
-; 跳过，于是 dap 一直没被这条检查看过。写在一行，它就有了地址，检查才管得到它。
-dap:    db 0x10, 0
-dap_count:
-    dw 64
-dap_off:
-    dw 0x8000
-dap_seg:
-    dw 0x0000
-dap_lba:
-    dd 9
-    dd 0
+; Disk Address Packet、seed_magic 与 GDT 都搬到文件开头了，与 drive 那几个同一个原因：
+; int 0x13 的 DAP 要由 ds:si 送进去、lgdt 的位移也只有十六位。它们留在这里会让偏移被截断，
+; 症状分别是「读盘读到了别的地方」与「置完 PE 就没了」—— 后者与当初那堵 64 KB 墙同形。
 
-; GDT：空描述符、32 位代码段、数据段、64 位代码段。
-;
-; 这里必须有**两个**代码段描述符，这是实测踩出来的：一开始只有一个 L=1 的代码段，
-; 于是刚置完 CR0.PE 就拿它远跳 —— 而 L=1 的段在还没打开 EFER.LME 时是未定义的，
-; CPU 不是报错而是挂住，串口停在远跳之前那一个观测字节上，看不出原因。
-; 所以：进保护模式用 0x08（D=1, L=0），进长模式用 0x18（D=0, L=1）。
-align 8
-gdt:
-    dq 0x0000000000000000         ; 0x00 空
-    dq 0x00CF9A000000FFFF         ; 0x08 32 位代码：G=1, D=1, L=0
-    dq 0x00CF92000000FFFF         ; 0x10 数据：G=1, D=1
-    dq 0x00AF9A000000FFFF         ; 0x18 64 位代码：G=1, D=0, L=1
-gdt_end:
-gdt_desc:
-    dw gdt_end - gdt - 1
-    dd gdt
+; GDT 本身与它的描述符一起搬到了入口之后，原因见那一处注释。
 
 line2:     db "Yunooka: stage2 ok", 13, 10, 0
 line3ok:   db "Yunooka: seed ok ", 0
@@ -20147,7 +20319,9 @@ gp_cap:      dq 0
 gp_n:        dq 0
 gp_x:        dq 0
 gp_y:        dq 0
+gp_k:        dq 0
 gp_test_n:   dq 0
+curve_six:   times 6 dq 0
 glyph_verts: times 16 dq 0
 cv_out:      dq 0
 cv_n:        dq 0
@@ -20251,6 +20425,7 @@ line_glyph_first: db " first=", 0
 line_glyph_last: db " last=", 0
 line_glyph_curve: db "Yunooka: glyph curve segs=", 0
 line_glyph_mid: db " mid=", 0
+line_glyph_pcurve: db "Yunooka: glyph path curve verts=", 0
 line_glyph_scale: db "Yunooka: glyph scale rows=", 0
 line_glyph_pixels: db " pixels=", 0
 line_glyph_top: db " top=", 0
