@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 227
+stage2_sectors equ 228
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 53       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 54       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -970,6 +970,8 @@ long_entry:
     call run_prog_strins_test
     ; 包删掉一段、再取出一段：区间读写的另外两块。
     call run_prog_cut_test
+    ; 包把改过的串写回盘、再读回来：编辑器的圈闭上一次。
+    call run_prog_edit_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -8886,6 +8888,62 @@ run_prog_cut_test:
     ret
 .missing:
     mov rsi, line_progcut_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包把一份改过的串写回盘，再读回来
+; ======================================================================
+;
+; 这是编辑器的那个圈第一次闭上：读一份文件、改它、写回去、再读回来，而屏幕上那行字是从
+; 盘上第二次读出来之后才有的。STRINS 那两条证明的是「改得动」，这一条证明「改完之后存得
+; 住、还取回来」—— 两者之间隔着 save 与 slurp 各一次。
+;
+; 它压的东西很具体：save 吃了一辈子指令流里的串常量，而这一格喂给它的是 strins 用
+; alloc64 造出来的那份。一条「只认常量区里的指针」的实现在此前每一条判据上都是绿的，
+; 到这里会写出一份空文件（alloc64 那块内存里没有它以为的东西），或者写崩。
+;
+; 判据两行：打出来的那串（开头多了一个 "<"），与包返回的长度二十三。前一行说改过的内容
+; 真的落在盘上又被读回来了；第二行说长度字跟着走 —— 只写内容不写长度的实现，write 那一
+; 步看着正常（它就用长度字），而这个数抓得住它。
+run_prog_edit_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_edit
+    mov r8, 4
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progedit
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_progedit_bad
     call puts64
     ret
 
@@ -21950,6 +22008,9 @@ name_kana: dw 0x006B, 0x0061, 0x006E, 0x0061
 name_kanafile: dw 0x006B, 0x0061, 0x006E, 0x0061, 0x0066, 0x0069, 0x006C, 0x0065
 name_ins: dw 0x0069, 0x006E, 0x0073
 name_cut: dw 0x0063, 0x0075, 0x0074
+name_edit: dw 0x0065, 0x0064, 0x0069, 0x0074
+line_progedit: db "Yunooka: prog edit -> ", 0
+line_progedit_bad: db "Yunooka: prog edit missing", 0
 line_progins: db "Yunooka: prog ins -> ", 0
 line_progins_bad: db "Yunooka: prog ins missing", 0
 line_progcut: db "Yunooka: prog cut -> ", 0
