@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 210
+stage2_sectors equ 216
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1094,6 +1094,8 @@ long_entry:
     call run_glyph_path_curve_test
     ; 缩放：一千单位的下半方块变成十六像素，亮下面八行。
     call run_glyph_scale_test
+    ; 第四档：描述渲染的 16×16 与位图逐点比 —— 两条路在像素上合流。
+    call run_glyph_render_test
     ; 填充器的第一段：一条水平线穿过三条边，交点在哪。排序与填充还没做。
     call run_fill_hits_test
     ; 第二段：锯齿形五边形给出四个逆序交点，排序之后升序。
@@ -5027,18 +5029,44 @@ glyph_path:
     cmp ax, 13
     je .gp_done
     cmp ax, 'Z'
-    je .gp_skip                     ; Z 只跳过，不结束：一段描述里可以有好几个环
+    je .gp_z
     cmp ax, 'M'
-    je .gp_vert
+    je .gp_move
     cmp ax, 'L'
     je .gp_vert
     cmp ax, 'C'
     je .gp_curve
     jmp .gp_skip                    ; 别的字符一个一个跳过：注释、空白、小写
+.gp_z:
+    ; Z 结束当前这一环：先把环首再写一次（那条回边要靠它），再写一个哨兵。
+    ;
+    ; 第一次跑时只写了哨兵，于是矩形的左边不见了 —— 一行只剩一个交点，不成对，
+    ; 整行不填。行 1 本该有一格，而它一格都没有。没有它，顶点数组只是一串点，填充器会把
+    ; 「上一环的末点」与「下一环的首点」也连成一条边 —— 那条边横跨好几行，多出来的
+    ; 交点把两个分开的区间连成一片。第一次跑就是那样：行 13 该是 [3] 与 [9,10] 两段，
+    ; 而它画出了 4 到 10 一整条。
+    mov rax, [gp_n]
+    cmp rax, [gp_cap]
+    jae .gp_over
+    mov rdi, [gp_v]
+    mov rbx, [gp_rsx]
+    mov [rdi + rax * 8], ebx
+    mov rbx, [gp_rsy]
+    mov [rdi + rax * 8 + 4], ebx
+    inc qword [gp_n]
+    mov rax, [gp_n]
+    cmp rax, [gp_cap]
+    jae .gp_over
+    mov rdi, [gp_v]
+    mov dword [rdi + rax * 8], 0x80000000
+    mov dword [rdi + rax * 8 + 4], 0x80000000
+    inc qword [gp_n]
 .gp_skip:
     add qword [gp_p], 2
     dec qword [gp_left]
     jmp .gp_loop
+.gp_move:
+    mov qword [gp_is_m], 1
 .gp_vert:
     add qword [gp_p], 2
     dec qword [gp_left]
@@ -5079,6 +5107,14 @@ glyph_path:
     mov [rdi + rcx * 8], ebx
     mov rbx, [gp_y]
     mov [rdi + rcx * 8 + 4], ebx
+    cmp qword [gp_is_m], 0
+    je .gp_not_move
+    mov rbx, [gp_x]
+    mov [gp_rsx], rbx
+    mov rbx, [gp_y]
+    mov [gp_rsy], rbx
+    mov qword [gp_is_m], 0
+.gp_not_move:
     inc qword [gp_n]
     jmp .gp_loop
 .gp_curve:
@@ -5242,7 +5278,7 @@ run_glyph_path_test:
     mov rsi, line_glyph_last
     call puts64
     mov rcx, [gp_test_n]
-    dec rcx
+    sub rcx, 3                      ; 末尾两个是闭合点与哨兵，最后一个真顶点在它们之前
     shl rcx, 3
     lea rdi, [glyph_verts]
     movsxd rax, dword [rdi + rcx]
@@ -5250,7 +5286,7 @@ run_glyph_path_test:
     mov rsi, line_claim_comma
     call puts64
     mov rcx, [gp_test_n]
-    dec rcx
+    sub rcx, 3
     shl rcx, 3
     lea rdi, [glyph_verts]
     movsxd rax, dword [rdi + rcx + 4]
@@ -5512,6 +5548,17 @@ glyph_scale:
     cmp rcx, [gs_n]
     jae .gs_done
     mov rdi, [gs_src]
+    cmp dword [rdi + rcx * 8 + 4], 0x80000000
+    jne .gs_coord
+    ; 哨兵原样搬过去：它不是坐标，缩放它会把 INT_MIN 变成一个巨大的正数，
+    ; 而那个数会让填充器以为多边形的 y 范围一直延伸到天边 —— 第一次跑就是这样，
+    ; 它扫了 199 行（屏幕高度减一），而「あ」只有十三行有笔画。
+    mov rbx, [rdi + rcx * 8]
+    mov rdx, [gs_dst]
+    mov [rdx + rcx * 8], rbx
+    inc qword [gs_i]
+    jmp .gs_loop
+.gs_coord:
     movsxd rax, dword [rdi + rcx * 8]
     cvtsi2sd xmm0, rax
     mulsd xmm0, xmm2
@@ -5519,8 +5566,8 @@ glyph_scale:
     cvttsd2si rbx, xmm0
     mov [gs_x], rbx
     movsxd rax, dword [rdi + rcx * 8 + 4]
-    sub rax, 1000
-    neg rax                         ; 1000 - y
+    sub rax, 1024                  ; UPM 减 y：坐标空间是一千零二十四，不是一千
+    neg rax
     cvtsi2sd xmm0, rax
     mulsd xmm0, xmm2
     addsd xmm0, [const_half]
@@ -5633,6 +5680,172 @@ run_glyph_scale_test:
     call put_nl64
     ret
 
+; 判据：描述渲染出来的 16×16 与位图是同一片像素。
+;
+; 这是第四档那条判据本身。两条路在这里第一次合流：描述那条路读 glyphs.hmgd 的第三行
+; （「あ」，由 trace 从 .hex 反推）、收成顶点、缩放十六、填；位图那条路按码点从
+; font.hmft 取出同一个字形。两边都是 Unifont 的同一个字，而中间经过的东西完全不同。
+;
+; 三个数：same 256、diff 0、lit 42。前两个是逐格比较的结果；第三个不可省 —— 没有它，
+; 一个「两边都全暗」的实现同样报 same 256，而那不是这条路走通了，是两边都空。
+run_glyph_render_test:
+    ; 一、找第三行（前两行是样本）
+    lea rdi, [fs_glyph_desc_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    mov r12, rbx
+    shr r12, 1
+    xor r13, r13
+    mov qword [gr_lines], 0
+.third:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, 10
+    jne .third
+    inc qword [gr_lines]
+    cmp qword [gr_lines], 2
+    jb .third
+.colon:
+    cmp r13, r12
+    jae .miss
+    mov rsi, [last_addr]
+    mov ax, [rsi + r13 * 2]
+    inc r13
+    cmp ax, ':'
+    jne .colon
+    ; 二、命令串收成顶点
+    mov rdi, [last_addr]
+    lea rdi, [rdi + r13 * 2]
+    mov rsi, r12
+    sub rsi, r13
+    lea rdx, [glyph_verts]
+    mov rcx, 256
+    call glyph_path
+    mov [gr_verts], rax
+    cmp rax, 0
+    jle .miss
+    ; 三、缩放十六、清场、填
+    lea rdi, [glyph_verts]
+    mov rsi, rax
+    lea rdx, [scale_verts]
+    mov rcx, 16
+    call glyph_scale
+    mov rdi, 0
+    mov rsi, 0
+    mov rdx, 16
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+    lea rdi, [scale_verts]
+    mov rsi, [gr_verts]
+    mov dl, 0x2F
+    call fill_poly
+    mov [gr_rows], rax
+    ; 四、按码点取同一个字形的位图
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ready
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ready:
+    mov rdi, 0x3042
+    call font_glyph_of
+    test rax, rax
+    jz .miss
+    mov [gr_bitmap], rax
+
+    ; 五、逐格比较。位图是十六宽，每行两字节；第 0 行在顶上，与屏幕同向。
+    mov qword [gr_same], 0
+    mov qword [gr_diff], 0
+    mov qword [gr_lit], 0
+    mov qword [gr_row], 0
+.row:
+    mov rax, [gr_row]
+    cmp rax, 16
+    jae .done
+    mov qword [gr_col], 0
+.col:
+    mov rax, [gr_col]
+    cmp rax, 16
+    jae .next_row
+    ; 位图的这一位：行乘二 + 列除八，再按 7-(列模八) 取
+    mov rdi, [gr_bitmap]
+    mov rcx, [gr_row]
+    shl rcx, 1
+    mov rbx, rax
+    shr rbx, 3
+    add rcx, rbx
+    movzx eax, byte [rdi + rcx]
+    mov rcx, [gr_col]
+    and rcx, 7
+    mov rdx, 7
+    sub rdx, rcx
+    mov rcx, rdx
+    shr eax, cl
+    and eax, 1
+    mov [gr_bit], rax
+    ; 屏幕上这一格，归一成亮与暗
+    mov rdi, [gr_col]
+    mov rsi, [gr_row]
+    call read_pixel
+    xor rbx, rbx
+    test rax, rax
+    jz .norm_done
+    mov rbx, 1
+.norm_done:
+    cmp rbx, [gr_bit]
+    je .same
+    inc qword [gr_diff]
+    jmp .lit
+.same:
+    inc qword [gr_same]
+.lit:
+    cmp qword [gr_bit], 0
+    je .next_col
+    inc qword [gr_lit]
+.next_col:
+    inc qword [gr_col]
+    jmp .col
+.next_row:
+    inc qword [gr_row]
+    jmp .row
+.done:
+    mov rsi, line_glyph_render
+    call puts64
+    mov rax, [gr_verts]
+    call put_num64
+    mov rsi, line_glyph_rows
+    call puts64
+    mov rax, [gr_rows]
+    call put_num64
+    mov rsi, line_glyph_same
+    call puts64
+    mov rax, [gr_same]
+    call put_num64
+    mov rsi, line_glyph_diff
+    call puts64
+    mov rax, [gr_diff]
+    call put_num64
+    mov rsi, line_glyph_lit
+    call puts64
+    mov rax, [gr_lit]
+    call put_num64
+    call put_nl64
+    ret
+.miss:
+    mov rsi, line_glyph_render_miss
+    call puts64
+    ret
+
 ; 填充器的第一段：一条水平线与多边形各边相遇的位置。
 ;
 ; 入参 rdi = 顶点数组（每点八字节：低 32 位 x、高 32 位 y，都有符号）
@@ -5673,7 +5886,11 @@ fill_hits:
     xor r11, r11                    ; 最后一条边回到第零个顶点
 .have_j:
     movsxd rax, dword [r12 + r9 * 8 + 4]    ; y1
+    cmp eax, 0x80000000
+    je .next                        ; 哨兵：这一条边不存在
     movsxd rcx, dword [r12 + r11 * 8 + 4]   ; y2
+    cmp ecx, 0x80000000
+    je .next
     cmp rax, rcx
     je .next                        ; 水平边
     mov r10, rax
@@ -5893,6 +6110,8 @@ fill_poly:
     jae .fp_range_done
     mov rbx, [fp_v]
     movsxd rcx, dword [rbx + rax * 8 + 4]
+    cmp ecx, 0x80000000
+    je .fp_r_next                   ; 哨兵不是顶点，不参与范围
     cmp rcx, [fp_ymin]
     jge .fp_r_hi
     mov [fp_ymin], rcx
@@ -20319,6 +20538,9 @@ gp_n:        dq 0
 gp_x:        dq 0
 gp_y:        dq 0
 gp_k:        dq 0
+gp_is_m:     dq 0
+gp_rsx:      dq 0
+gp_rsy:      dq 0
 gp_test_n:   dq 0
 curve_six:   times 6 dq 0
 glyph_verts: times 256 dq 0
@@ -20344,7 +20566,7 @@ scale_demo:
     dd 1024, 0
     dd 1024, 512
     dd 0, 512
-scale_verts: times 8 dq 0
+scale_verts: times 256 dq 0
 gs_src:      dq 0
 gs_n:        dq 0
 gs_dst:      dq 0
@@ -20356,6 +20578,17 @@ gs_pixels:   dq 0
 gs_rowlit:   dq 0
 gs_top:      times 2 db 0
 gs_bottom:   times 2 db 0
+; 第四档那条判据的游标。
+gr_lines:    dq 0
+gr_rows:     dq 0
+gr_verts:    dq 0
+gr_bitmap:   dq 0
+gr_same:     dq 0
+gr_diff:     dq 0
+gr_lit:      dq 0
+gr_row:      dq 0
+gr_col:      dq 0
+gr_bit:      dq 0
 fill_sq_rows: dq 0
 fill_in:     times 2 db 0
 fill_out:    times 2 db 0
@@ -20429,6 +20662,12 @@ line_glyph_scale: db "Yunooka: glyph scale rows=", 0
 line_glyph_pixels: db " pixels=", 0
 line_glyph_top: db " top=", 0
 line_glyph_bottom: db " bottom=", 0
+line_glyph_render: db "Yunooka: glyph render verts=", 0
+line_glyph_rows: db " rows=", 0
+line_glyph_same: db " same=", 0
+line_glyph_diff: db " diff=", 0
+line_glyph_lit: db " lit=", 0
+line_glyph_render_miss: db "Yunooka: glyph render missing", 13, 10, 0
 line_fill_y150: db "Yunooka: fill hits y150=", 0
 line_fill_y250: db " y250=", 0
 line_fill_up: db " up=", 0
