@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 221
+stage2_sectors equ 222
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -962,6 +962,8 @@ long_entry:
     call run_win_test
     ; 包自己写字：内置 text。
     call run_prog_text_test
+    ; 包画内嵌表里没有的字：假名走盘上字库。
+    call run_prog_kana_test
     ; 包把宿主递进来的那一行画到屏幕上：界面对话的前一半。
     call run_prog_echo_test
     ; 窗口与文字合起来：一个框加上它自己说的话。
@@ -8269,6 +8271,118 @@ run_prog_text_test:
     jmp put_nl64
 .missing:
     mov rsi, line_progtext_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包画一行假名
+; ======================================================================
+;
+; textline 画的 O 与 K 都在内嵌字表里，所以它证明的是「包能让屏幕说话」，不是「包能让屏幕
+; 说出内嵌表里没有的字」。这一格换两个平假名：内嵌表里一个都没有，于是屏幕上每一格亮起来的
+; 像素都只能来自盘上的字库 —— 那条路到上一格为止只有固件自己走（run_utf16_test）。
+;
+; 包走的是同一个 draw_utf16，起点换成指令流里那个串常量。所以这一格的两个数与
+; run_utf16_test 报的一模一样：42 与 21。同一份字库、同样的像素，画的人从固件换成了包
+; —— 不同意的那个只能是「谁在画」，而像素不该因此变一个点。
+;
+; 两段亮格而不是三个单点，是因为这一格要的是「整块字形都对」。三种坏法各挡住一个：
+; 只画第一个字就停的，给得出左 42、给不出右 21；两个都画在同一处的，右段是零；
+; 按八列推进的，第二个字压在第一个身上，左段变成 63 而右段仍是 21。
+;
+; 清场在这里不是装饰：数的是亮格数，背景不是零的话数出来的就不是字形。
+run_prog_kana_test:
+    mov rdi, 40
+    mov rsi, 160
+    mov rdx, 32                     ; 两个十六宽的字形
+    mov rcx, 16
+    xor r8, r8
+    call clear_rect
+
+    ; 字库先打开。回落路要它，而「打开过没有」这一层不问 —— font_open 只该走一次。
+    lea rdi, [fs_font_path]
+    call fs_open_path
+    test rax, rax
+    jz .miss
+    cmp qword [font_head], 0
+    jne .font_ok
+    mov rdi, r15
+    call font_open
+    test rax, rax
+    jz .miss
+.font_ok:
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9                       ; "prog.hmtn"
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .miss
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_kana
+    mov r8, 4
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .miss
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [pkg_base], 0x70000
+
+    mov qword [kg_s1], 0
+    mov qword [kg_s2], 0
+    mov qword [kg_row], 0
+.row:
+    mov rax, [kg_row]
+    cmp rax, 16
+    jae .print
+    mov qword [kg_col], 0
+.col:
+    mov rax, [kg_col]
+    cmp rax, 32
+    jae .next_row
+    mov rdi, 40
+    add rdi, rax
+    mov rsi, [kg_row]
+    add rsi, 160
+    call read_pixel
+    test rax, rax
+    jz .next_col
+    mov rax, [kg_col]
+    cmp rax, 16
+    jb .s1
+    inc qword [kg_s2]
+    jmp .next_col
+.s1:
+    inc qword [kg_s1]
+.next_col:
+    inc qword [kg_col]
+    jmp .col
+.next_row:
+    inc qword [kg_row]
+    jmp .row
+.print:
+    mov rsi, line_progkana
+    call puts64
+    mov rax, [kg_s1]
+    call put_num64
+    mov rsi, line_space
+    call puts64
+    mov rax, [kg_s2]
+    call put_num64
+    jmp put_nl64
+.miss:
+    mov rsi, line_progkana_bad
     call puts64
     ret
 
@@ -21147,6 +21261,10 @@ ut_s1:       dq 0
 ut_s2:       dq 0
 ut_row:      dq 0
 ut_col:      dq 0
+kg_s1:       dq 0
+kg_s2:       dq 0
+kg_row:      dq 0
+kg_col:      dq 0
 fh_base:     dq 0
 fh_instr:    dq 0
 fh_next:     dq 0
@@ -21297,6 +21415,9 @@ name_main: dw 0x006D, 0x0061, 0x0069, 0x006E
 name_sum: dw 0x0073, 0x0075, 0x006D
 name_win: dw 0x0077, 0x0069, 0x006E
 name_textline: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x006C, 0x0069, 0x006E, 0x0065
+name_kana: dw 0x006B, 0x0061, 0x006E, 0x0061
+line_progkana: db "Yunooka: progkana ", 0
+line_progkana_bad: db "Yunooka: progkana missing", 0
 name_echo2text: dw 0x0065, 0x0063, 0x0068, 0x006F, 0x0032, 0x0074, 0x0065, 0x0078, 0x0074
 name_titlewin: dw 0x0074, 0x0069, 0x0074, 0x006C, 0x0065, 0x0077, 0x0069, 0x006E
 name_redraw: dw 0x0072, 0x0065, 0x0064, 0x0072, 0x0061, 0x0077
