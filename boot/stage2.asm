@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 234
+stage2_sectors equ 236
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1097,6 +1097,8 @@ long_entry:
     call run_prog_launch_test
     ; 启动一个真的程序：另一份包里的 main，它自己读文件、自己画。
     call run_prog_app_test
+    ; 包替自己声明要改的那一段：内核那张表第一次对包开口。
+    call run_prog_hold_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -3028,6 +3030,56 @@ exec:
     call scan_instrs                ; 内层换掉了偏移表，不重算就会按别人的表跳
     mov rax, [rp_kind]
     mov rdx, [rp_val]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; claimp：把「声明」那张表交给包。四个参数 —— 主体、哪一份、起、止，都是以数给的。
+;
+; 薄壳而已：四个数转成整数排进寄存器，交给 claim_try，而它已经把 ok 与 denied 两行都写好了。
+; 那些行是判据要读的东西，所以这一层一个字都不重写 —— 两处会漂，一处不会。
+;
+; 截止写 0（永不过期）：这一版没有时间概念交给包，而「到期」那条判据压的是查表时跳过。
+.op_claimp:
+    cmp r14, 4
+    jne .builtin_unknown
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [cp_end], rax
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [cp_start], rax
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [cp_file], rax
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [cp_who], rax
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [claim_tmp + 40], 0
+    mov rdi, [cp_who]
+    mov rsi, [cp_file]
+    mov rdx, [cp_start]
+    mov rcx, [cp_end]
+    call claim_try
+    mov [cp_ret], rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    mov rax, [cp_ret]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov rax, 1
     call push_val
     inc rbx
     jmp .loop
@@ -4986,9 +5038,11 @@ claim_try:
     mov rdx, [claim_tmp + 16]
     mov rcx, [claim_tmp + 24]
     call claim_add
+    push rax                       ; 先救返回值：下面两句会把它打散
     mov rsi, line_claim_ok
     call puts64
     call claim_print_body
+    pop rax
     ret
 .blocked:
     mov rsi, line_claim_denied
@@ -4997,8 +5051,10 @@ claim_try:
     mov rsi, line_claim_by
     call puts64
     mov rax, [claim_tmp + 32]
+    push rax                       ; 挡路的那个人就是这一条的返回值
     call put_num64
     call put_nl64
+    pop rax
     ret
 
 ; 打印「谁、在哪一段」：who 与 [起,止)。四个数从 claim_tmp 里取，因为 put_num64 会
@@ -9672,6 +9728,57 @@ run_prog_app_test:
     jmp put_nl64
 .missing:
     mov rsi, line_progapp_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包替自己声明它要改的那一段
+; ======================================================================
+;
+; 这是 CARTHAMUS.txt 第二节那句承诺的兑现 —— 它是声明的第一个消费者。包里 hold 声明两次：
+; 先 (主体 20、文件 1、[800,808))，再 (主体 21、同一个文件、[804,812))；第二条压进第一条的
+; 尾巴，所以它该被挡，而挡路的是 20。
+;
+; 判据读三样：两行与一个数。两行由内核那一层打印，包这一层一个字都不重写 —— 而那个 1 是第
+; 一次声明的结果：一个把 claimp 写成总是返回挡路者的实现过不了它。
+run_prog_hold_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_hold
+    mov r8, 4
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_proghold
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_proghold_bad
     call puts64
     ret
 
@@ -22096,6 +22203,11 @@ stack_val: dq 0
 rp_kind: dq 0
 rn_pkg: dq 0
 rn_fn: dq 0
+cp_who: dq 0
+cp_file: dq 0
+cp_start: dq 0
+cp_end: dq 0
+cp_ret: dq 0
 rp_val: dq 0
 ; 两个参数的桥还要多存一对：栈顶是第二个实参，先弹出来的那个得先放下，等第一个弹出来才能
 ; 按「槽 0 是第一个实参」写回去。这一对就是那半步的落脚处。
@@ -22350,6 +22462,7 @@ bi_name_strsub: dw 0x0073, 0x0074, 0x0072, 0x0073, 0x0075, 0x0062
 bi_name_textw: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x0077
 bi_name_nextkey: dw 0x006E, 0x0065, 0x0078, 0x0074, 0x006B, 0x0065, 0x0079
 bi_name_runpkgn: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x006E
+bi_name_claimp: dw 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x0070
 builtin_table:
     dq 3
     dq bi_name_len
@@ -22417,6 +22530,9 @@ builtin_table:
     dq 7
     dq bi_name_runpkgn
     dq exec.op_runpkgn
+dq 6
+dq bi_name_claimp
+dq exec.op_claimp
     dq 0
     dq 0
     dq 0
@@ -22764,6 +22880,9 @@ name_type2: dw 0x0074, 0x0079, 0x0070, 0x0065, 0x0032
 name_mline: dw 0x006D, 0x006C, 0x0069, 0x006E, 0x0065
 name_launch: dw 0x006C, 0x0061, 0x0075, 0x006E, 0x0063, 0x0068
 name_app: dw 0x0061, 0x0070, 0x0070
+name_hold: dw 0x0068, 0x006F, 0x006C, 0x0064
+line_proghold: db "Yunooka: prog hold -> ", 0
+line_proghold_bad: db "Yunooka: prog hold missing", 0
 line_progapp: db "Yunooka: prog app -> ", 0
 line_progapp_bad: db "Yunooka: prog app missing", 0
 line_proglaunch: db "Yunooka: prog launch -> ", 0
