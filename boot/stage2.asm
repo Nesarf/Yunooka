@@ -9621,8 +9621,8 @@ run_prog_launch_test:
 ; 的颜色：同一个位置，光标盖住字符就是 2F，没画光标就是字色 0F。
 run_prog_app_test:
     ; 队头与基准都摆到「第 5 个扇区那条还没读过」上：这一格要一个键，而它自己是安排处境的。
-    mov qword [mbox_head], 5
-    mov qword [mbox_serial0], 2
+    mov qword [mbox_head], 4
+    mov qword [mbox_serial0], 1
     mov rdi, 20
     mov rsi, 40
     mov rdx, 200
@@ -9665,7 +9665,7 @@ run_prog_app_test:
     call print_value
     mov rsi, line_space
     call puts64
-    mov rdi, 205
+    mov rdi, 213
     mov rsi, 40
     call read_pixel
     call put_hex64
