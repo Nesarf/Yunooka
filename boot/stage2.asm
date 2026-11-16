@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 232
+stage2_sectors equ 234
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1093,6 +1093,8 @@ long_entry:
     call run_prog_mline_test
     ; 同一份文件只量长度，不画。
     call run_prog_mlen_test
+    ; 按名字启动另一个包的函数：名字由包给。
+    call run_prog_launch_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -2927,6 +2929,101 @@ exec:
     ;
     ; 这是一个在桥接落地那天就存在的缺口，只是当时唯一从桥上回来就收尾的调用者让它没有露头。
     call scan_instrs
+    mov rax, [rp_kind]
+    mov rdx, [rp_val]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 按名字启动另一个包里的一个函数：两个参数，包名与函数名，都是串。
+;
+; 前面三个桥（runpkg、runpkg1、runpkg2）都写死了「跑哪个包的哪个函数」—— 它们证明的是
+; 「这件事能发生」，而不是「这件事能被程序指定」。这一条补后一半：名字由发起者给，于是
+; 「启动一个程序」从固件里的几行变成包里的两条常量。
+;
+; 拼路径复用 slurp 那条缓冲。两个内置不会同时用进同一个缓冲：引擎是单线程的，而它们各自
+; 在同一处写完就立刻用掉。这一条与 slurp 共享的不是「状态」，是「一块草稿纸」。
+;
+; 不刷新预读区，与 runpkg 不同：那一条要刷新是因为 docs 那一页在运行时被写脏过，而这一格
+; 启动的包在启动时就存在。
+.op_runpkgn:
+    cmp r14, 2
+    jne .builtin_unknown
+    call pop_val                    ; 函数名（后压的那个，先弹）
+    mov [rn_fn], rdx
+    call pop_val                    ; 包名
+    mov [rn_pkg], rdx
+
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push qword [pkg_base]
+    push qword [stack_top]
+    push qword [frame_sp]
+
+    mov rsi, [rn_pkg]
+    test rsi, rsi
+    jz .rn_fail
+    movzx ecx, word [rsi]
+    cmp rcx, 200
+    ja .rn_fail
+    lea rdi, [slurp_path]
+    mov word [rdi], 0x03B1          ; α
+    mov word [rdi + 2], 0x003A      ; :
+    mov word [rdi + 4], 0x002F      ; /
+    xor r8, r8
+.rn_copy:
+    cmp r8, rcx
+    jae .rn_end
+    mov ax, [rsi + 2 + r8 * 2]
+    mov [rdi + 6 + r8 * 2], ax
+    inc r8
+    jmp .rn_copy
+.rn_end:
+    mov word [rdi + 6 + rcx * 2], 0
+
+    call fs_open_path
+    test rax, rax
+    jz .rn_fail
+    mov rax, [last_addr]
+    mov [pkg_base], rax
+
+    mov rdi, [rn_fn]
+    test rdi, rdi
+    jz .rn_fail
+    movzx r8d, word [rdi]
+    add rdi, 2                      ; find_fn_by_name 要的是码元指针与码元数
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .rn_fail
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    push rax
+    push rdx
+    jmp .rn_done
+.rn_fail:
+    xor eax, eax
+    xor edx, edx
+    push rax
+    push rdx
+.rn_done:
+    pop qword [rp_val]
+    pop qword [rp_kind]
+    pop qword [frame_sp]
+    pop qword [stack_top]
+    pop qword [pkg_base]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    call scan_instrs                ; 内层换掉了偏移表，不重算就会按别人的表跳
     mov rax, [rp_kind]
     mov rdx, [rp_val]
     call push_val
@@ -9454,6 +9551,58 @@ run_prog_mlen_test:
     ret
 .missing:
     mov rsi, line_progmlen_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包按名字启动另一个包的函数
+; ======================================================================
+;
+; 前面那三个桥都写死了「跑哪个包的哪个函数」—— 它们证明的是「这件事能发生」，而这一条补的
+; 是「这件事能被程序指定」：包里那两条常量写着 "prog.hmtn" 与 "sum"，而固件那一侧一个名字
+; 都不知道，它只是把两个串拼成路径、按名字找、再跑。
+;
+; 判据是那个四十二。它只可能来自 sum —— 那个函数算的是 40 加 2，而这两个数只存在于包里。
+; 于是「名字被当数据用了」与「内层的值过了两重桥」压在同一个数上：换掉任何一条常量，这个四
+; 十二就没有了。
+run_prog_launch_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_launch
+    mov r8, 6
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_proglaunch
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_proglaunch_bad
     call puts64
     ret
 
@@ -21876,6 +22025,8 @@ stack_val: dq 0
 ; 桥的返回值暂存。它与上面那两格不是一回事：那两格是「只有一格的栈」，而这两格只是内层
 ; exec 停下时的一个快照 —— 取走就作废，下一次桥接会重新写。
 rp_kind: dq 0
+rn_pkg: dq 0
+rn_fn: dq 0
 rp_val: dq 0
 ; 两个参数的桥还要多存一对：栈顶是第二个实参，先弹出来的那个得先放下，等第一个弹出来才能
 ; 按「槽 0 是第一个实参」写回去。这一对就是那半步的落脚处。
@@ -22129,6 +22280,7 @@ bi_name_strdel: dw 0x0073, 0x0074, 0x0072, 0x0064, 0x0065, 0x006C
 bi_name_strsub: dw 0x0073, 0x0074, 0x0072, 0x0073, 0x0075, 0x0062
 bi_name_textw: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x0077
 bi_name_nextkey: dw 0x006E, 0x0065, 0x0078, 0x0074, 0x006B, 0x0065, 0x0079
+bi_name_runpkgn: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x006E
 builtin_table:
     dq 3
     dq bi_name_len
@@ -22193,6 +22345,9 @@ builtin_table:
     dq 7
     dq bi_name_nextkey
     dq exec.op_nextkey
+    dq 7
+    dq bi_name_runpkgn
+    dq exec.op_runpkgn
     dq 0
     dq 0
     dq 0
@@ -22538,6 +22693,9 @@ name_cursor: dw 0x0063, 0x0075, 0x0072, 0x0073, 0x006F, 0x0072
 name_press: dw 0x0070, 0x0072, 0x0065, 0x0073, 0x0073
 name_type2: dw 0x0074, 0x0079, 0x0070, 0x0065, 0x0032
 name_mline: dw 0x006D, 0x006C, 0x0069, 0x006E, 0x0065
+name_launch: dw 0x006C, 0x0061, 0x0075, 0x006E, 0x0063, 0x0068
+line_proglaunch: db "Yunooka: prog launch -> ", 0
+line_proglaunch_bad: db "Yunooka: prog launch missing", 0
 name_mlen: dw 0x006D, 0x006C, 0x0065, 0x006E
 line_progmlen: db "Yunooka: progmlen ", 0
 line_progmlen_bad: db "Yunooka: progmlen missing", 0
