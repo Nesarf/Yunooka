@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 58       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 59       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1095,6 +1095,8 @@ long_entry:
     call run_prog_mlen_test
     ; 按名字启动另一个包的函数：名字由包给。
     call run_prog_launch_test
+    ; 启动一个真的程序：另一份包里的 main，它自己读文件、自己画。
+    call run_prog_app_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -9603,6 +9605,70 @@ run_prog_launch_test:
     ret
 .missing:
     mov rsi, line_proglaunch_bad
+    call puts64
+    ret
+
+; ======================================================================
+; 一个包启动一个真的程序
+; ======================================================================
+;
+; launch 那一格跑的是同一个包里的 sum，那仍然是一次调用。这一条跑的是另一份包里的 main：
+; 两份包之间只有名字，没有共享的地址空间、偏移表或栈 —— 于是「启动」这个词第一次与「调用」
+; 分开。
+;
+; 屏幕上那一行字是 edit.hmtn 自己读 hello.txt 然后画出来的，而这一层只做了一件事：把两个
+; 名字交给 runpkgn。判据读两样 —— 返回的宽度（二十二个八宽字符是一百七十六）与光标那一格
+; 的颜色：同一个位置，光标盖住字符就是 2F，没画光标就是字色 0F。
+run_prog_app_test:
+    mov rdi, 20
+    mov rsi, 40
+    mov rdx, 200
+    mov rcx, 20
+    xor r8, r8
+    call clear_rect
+
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_app
+    mov r8, 3
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progapp
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    mov rsi, line_space
+    call puts64
+    mov rdi, 20
+    mov rsi, 40
+    call read_pixel
+    call put_hex64
+    jmp put_nl64
+.missing:
+    mov rsi, line_progapp_bad
     call puts64
     ret
 
@@ -22694,6 +22760,9 @@ name_press: dw 0x0070, 0x0072, 0x0065, 0x0073, 0x0073
 name_type2: dw 0x0074, 0x0079, 0x0070, 0x0065, 0x0032
 name_mline: dw 0x006D, 0x006C, 0x0069, 0x006E, 0x0065
 name_launch: dw 0x006C, 0x0061, 0x0075, 0x006E, 0x0063, 0x0068
+name_app: dw 0x0061, 0x0070, 0x0070
+line_progapp: db "Yunooka: prog app -> ", 0
+line_progapp_bad: db "Yunooka: prog app missing", 0
 line_proglaunch: db "Yunooka: prog launch -> ", 0
 line_proglaunch_bad: db "Yunooka: prog launch missing", 0
 name_mlen: dw 0x006D, 0x006C, 0x0065, 0x006E
