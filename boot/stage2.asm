@@ -9620,6 +9620,9 @@ run_prog_launch_test:
 ; 名字交给 runpkgn。判据读两样 —— 返回的宽度（二十二个八宽字符是一百七十六）与光标那一格
 ; 的颜色：同一个位置，光标盖住字符就是 2F，没画光标就是字色 0F。
 run_prog_app_test:
+    ; 队头与基准都摆到「第 5 个扇区那条还没读过」上：这一格要一个键，而它自己是安排处境的。
+    mov qword [mbox_head], 5
+    mov qword [mbox_serial0], 2
     mov rdi, 20
     mov rsi, 40
     mov rdx, 200
@@ -9662,7 +9665,7 @@ run_prog_app_test:
     call print_value
     mov rsi, line_space
     call puts64
-    mov rdi, 20
+    mov rdi, 205
     mov rsi, 40
     call read_pixel
     call put_hex64
