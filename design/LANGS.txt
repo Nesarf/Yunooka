@@ -12,26 +12,37 @@
   一句话：hmyr 的重量在 JavaScript 里，Yunooka 的重量在汇编里，Hiren 没有
   重量 —— 它只有规格。
 
-量出来的账（2026-11-17，工具实测）
+量出来的账（2026-11-17，同一把尺）
 --------------------------------------------------------------------
 
-    NASM（.asm/.inc）   4 个文件   23,639 行
-      boot/stage2.asm     1         ~23,000    保护模式里的一切
-      boot/loader.asm     1                     二阶段装载
-      boot/boot.asm       1                     512 字节的那一扇门
-      boot/pubkey.inc     1                     公钥常量
+  口径：除 .git 与 build/ 之外全数，行数是文件全文按换行切开的段数。把口径写
+  出来是因为上一版栽在这里 —— 它用 Get-Content 与 Measure-Object 数的，与这一
+  份在同样的文件上给出不同的数，而 design/*.txt 那一项因此少了将近三成。
 
-    JS（.mjs）         11 个文件    7,749 行
-      tools/run.mjs       1          ~5,000     判据引擎（159 条）
-      tools/build.mjs     1          ~2,000     种子生成器
-      其余 9 个                        ~750     audit、scan-local、trace、
+    NASM（.asm/.inc）   4 个文件   24,453 行
+      boot/stage2.asm     1         24,141     保护模式里的一切
+      boot/loader.asm     1            173     二阶段装载
+      boot/boot.asm       1            132     512 字节的那一扇门
+      boot/pubkey.inc     1              7     公钥常量
+
+    JS（.mjs）         12 个文件    8,168 行
+      tools/run.mjs       1                     判据引擎（159 条）
+      tools/build.mjs     1                     种子生成器
+      其余 10 个                                 audit、scan-local、trace、langs、
                                                 ed25519、hexfont、genconst…
 
-    设计文档（design/*.txt）27 个文件 7,184 行，另有 LAYERS.txt 十九万字节、
-    STATUS.txt 十三万字节、PLAN.json 三十一万字节 —— 这三个是地图本身。
+    design/*.txt       28 个文件   10,323 行    另有 LAYERS.txt 十九万字节、
+                                               STATUS.txt 十三万字节、
+                                               PLAN.json 三十一万字节
 
-  这份账的形状与 hmyr 正相反：那边的核心语义压在 JS 里（一万行），这边的核心
-  压汇编里（二万三千行）；这边的 JS 一共七千七百行，而且一分都不进产物。
+    中重量级（.c/.cpp/.cc/.cxx/.h/.hpp/.rs/.java/.cs）   0 个文件
+
+  这份账的形状与 hmyr 正相反：那边的核心语义压在 JS 里，这边的核心压汇编里；
+  这边的 JS 一共八千行，而且一分都不进产物。
+
+  这张表是判据的输入：tools/langs.mjs 读它，与盘上对账 —— 文件数精确，行数给
+  一成，另加三条主张（中重量级是零、boot/ 下只有 NASM、tools/ 下只有 .mjs 与
+  一份 README）。tools/audit.mjs 把它当第五项跑，所以这张表与代码不会各漂一边。
 
 三层在这里的落点
 --------------------------------------------------------------------

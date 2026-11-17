@@ -1193,12 +1193,15 @@
       "after": [
         "second-stage"
       ],
-      "verifiedBy": [],
-      "touches": [
-        "design/LANGS.txt"
+      "verifiedBy": [
+        "tools/audit.mjs"
       ],
-      "notes": "三层分工落到这个工程上，结论与 hmyr 相反：专门类（boot 与 loader 的汇编）与轻量级（tools/ 的十一个 .mjs）都已经就位，空的只有中重量级那一格 —— 全工程没有一行 C、C++、Rust、Java 或 C#。2026-11-17 用户点下了那一格的第一件东西：给 HMYR 自建用的 C++ 基础库。它解的是 system-software 那条里的一个环 —— 那六件最终要用 Himeyuri 写，而 HMYR 要自建就先要有那个库；C++ 版是原生参考实现，将来 HMYR 版与它对同一批判据，与 hmyr 仓库 hmkoudi（对照实现）那个角色同形。它不重写 stage2，只在它旁边长一层库，规模是在 stage2 里加一个 builtin。stage2 自己的迁移仍要等拆出接口，那与这一步无关。迁移代价在这一侧反而低：159 条判据判在串口输出上，不知道 stage2 用什么写 —— 前提是那些判据真的只看输出，这一条要核，不能假定。判据尚未立（没有一条检查 design/LANGS.txt 的主张与源码对账），所以它不是 done。",
-      "state": ""
+      "touches": [
+        "design/LANGS.txt",
+        "tools/langs.mjs"
+      ],
+      "notes": "三层分工落到这个工程上，结论与 hmyr 相反：专门类（boot 与 loader 的汇编）与轻量级（tools/ 的 .mjs）都已经就位，空的只有中重量级那一格 —— 全工程没有一行 C、C++、Rust、Java 或 C#。2026-11-17 用户点下了那一格的第一件东西：给 HMYR 自建用的 C++ 基础库。它解的是 system-software 那条里的一个环 —— 那六件最终要用 Himeyuri 写，而 HMYR 要自建就先要有那个库；C++ 版是原生参考实现，将来 HMYR 版与它对同一批判据，与 hmyr 仓库 hmkoudi（对照实现）那个角色同形。它不重写 stage2，只在它旁边长一层库，规模是在 stage2 里加一个 builtin。stage2 自己的迁移仍要等拆出接口，那与这一步无关。迁移代价在这一侧反而低：159 条判据判在串口输出上，不知道 stage2 用什么写 —— 前提是那些判据真的只看输出，这一条要核，不能假定。判据已经立了：算法在 tools/langs.mjs，tools/audit.mjs 把它当第五条跑，十项 —— 第二节四个数的文件数与行数各一，加三条主张（中重量级是零、boot/ 下只有专门类、tools/ 下只有轻量级）。主张一会在第一个 .c 文件出现的那一刻红，而那正是基础库开工、文档该跟着改的时刻。所以它不是 done 的理由只剩一条：第二份实现还没有一行。",
+      "state": "C++ 基础库未开工；判据已就位（tools/langs.mjs + audit 第五条，反向验证过：丢一个 .c 进 tools/ 会让主张一与主张三同时红）"
     }
   ]
 }
