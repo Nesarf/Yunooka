@@ -548,7 +548,7 @@ const 回声串 = "myon here";
 const 程序包 = Buffer.alloc(8192);
 程序包.write("HMYRB", 0, "latin1");
 程序包.writeUInt16LE(1, 5);       // 版本
-程序包.writeUInt16LE(47, 7);      // 四十七个函数
+程序包.writeUInt16LE(48, 7);      // 四十八个函数
 // 这个字段从第二十二个函数起就写着 21 没再动过 —— 因为没人读它：find_fn_by_name 从偏移 9
 // 直接开始走函数表，靠每个函数头的形状找下一个，而它自己的上界是 cmp rbx, 400。
 // 一个没人读的字段写错不会让任何判据红，所以它错了十一格也没人知道。这一格把数对正，
@@ -906,6 +906,63 @@ for (const 字 of "list") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位
 for (const 字 of "len") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
 程序包.writeUInt16LE(1, 位); 位 += 2;
 程序包[位++] = 28;                                          // 返回
+
+// kidlookup：KID 的第一块 —— 对两个名字调 lookup，把扇区号写成串再打出去。
+//
+// 十二条：标记、存在的名字（docs/note.txt）走 lookup + str + write、不存在的名字
+// （docs/gone.txt）走同一条路。判据在 run.mjs：标记行后面一个非零数、一个 0 ——
+// 「查得到与查不到」分得开，索引这一格才算有底。lookup 与 str 都是这一轮加的内置。
+程序包.writeUInt16LE(9, 位); 位 += 2;                      // 名字长度
+for (const 字 of "kidlookup") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(0, 位); 位 += 2;                      // 参数量
+程序包.writeUInt16LE(0, 位); 位 += 2;                      // 槽数
+程序包.writeUInt16LE(0, 位); 位 += 2;                      // 效果数
+程序包.writeUInt32LE(14, 位); 位 += 4;                     // 十四条指令（含返回）
+程序包[位++] = 5;                                           // 常量：标记
+程序包[位++] = 2;
+程序包.writeUInt16LE(9, 位); 位 += 2;
+for (const 字 of "kidlookup") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包[位++] = 3;                                           // write（标记，自带换行）
+程序包.writeUInt16LE(5, 位); 位 += 2;
+for (const 字 of "write") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 26;                                          // 弃
+程序包[位++] = 5;                                           // 常量：存在的名字
+程序包[位++] = 2;
+程序包.writeUInt16LE(13, 位); 位 += 2;
+for (const 字 of "docs/note.txt") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包[位++] = 3;                                           // 调内置 lookup（一参）
+程序包.writeUInt16LE(6, 位); 位 += 2;
+for (const 字 of "lookup") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 3;                                           // 调内置 str（一参）
+程序包.writeUInt16LE(3, 位); 位 += 2;
+for (const 字 of "str") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 3;                                           // write（扇区号，自带换行）
+程序包.writeUInt16LE(5, 位); 位 += 2;
+for (const 字 of "write") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 26;                                          // 弃
+程序包[位++] = 5;                                           // 常量：不存在的名字
+程序包[位++] = 2;
+程序包.writeUInt16LE(13, 位); 位 += 2;
+for (const 字 of "docs/gone.txt") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包[位++] = 3;                                           // lookup（一参）
+程序包.writeUInt16LE(6, 位); 位 += 2;
+for (const 字 of "lookup") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 3;                                           // str
+程序包.writeUInt16LE(3, 位); 位 += 2;
+for (const 字 of "str") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 3;                                           // write（0，自带换行）
+程序包.writeUInt16LE(5, 位); 位 += 2;
+for (const 字 of "write") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 += 2; }
+程序包.writeUInt16LE(1, 位); 位 += 2;
+程序包[位++] = 26;                                          // 弃
+写返回();
+
 // 一个函数恰好一个返回字节。
 //
 // 这个坑踩过两次：加新函数时把锚点那句 28 一起复制过去，于是前一个函数的体里多一个
@@ -2232,6 +2289,54 @@ for (const 字 of "len") { 程序包.writeUInt16LE(字.charCodeAt(0), 位); 位 
 }
 
 const 程序字节 = 程序包.subarray(0, 位);
+
+// 解包自检：把刚写好的包从头解一遍，每个函数的名字、效果表、指令条数都要读得回来。
+//
+// 为什么要有它：这个包是手写字节码，而「常量串长度写错」「指令条数写错」这类错的
+// 症状全在离错处最远的地方 —— 机器上表现为「后面的函数全部找不到」，串口里留下
+// 一行 scan op 108。2026-11-17 一连三轮：kidlookup 的路径长度写成 14（实 13）、
+// 指令数先写 12 再写 13（实 14，含返回）。build 时花几百微秒把它解回来，比在
+// 串口日志里找错位便宜一个数量级。形状表照 stage2.asm 的 imm_shape（37 项）。
+{
+  let p = 0;
+  const 读8 = () => 程序包[p++];
+  const 读16 = () => { const v = 程序包.readUInt16LE(p); p += 2; return v; };
+  const 读32 = () => { const v = 程序包.readUInt32LE(p); p += 4; return v; };
+  const 读串 = () => { const n = 读16(); let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode(读16()); return s; };
+  const 读值 = () => {
+    const t = 读8();
+    if (t === 1) { p += 8; return; }
+    if (t === 2) { const n = 读16(); p += n * 2; return; }
+    if (t === 3) { p += 1; return; }
+    if (t === 4) { const n = 读16(); for (let i = 0; i < n; i++) 读值(); return; }
+    if (t === 5) { const n = 读16(); for (let i = 0; i < n; i++) { 读串(); 读值(); } return; }
+  };
+  const 形状表 = [0, 1, 0, 6, 6, 7, 0, 0, 3, 0, 3, 0, 0, 2, 2, 2, 2, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 4, 0, 1, 6, 3, 1, 1, 1];
+  if (读8() !== 0x48 || 读8() !== 0x4D || 读8() !== 0x59 || 读8() !== 0x52 || 读8() !== 0x42)
+    失败("解包自检：魔数不对");
+  读16(); // 版本
+  const 函数数 = 读16();
+  for (let i = 0; i < 函数数; i++) {
+    const 名 = 读串();
+    读16(); 读16(); // 参数、槽
+    const 效果数 = 读16();
+    for (let j = 0; j < 效果数; j++) 读串();
+    const 指令数 = 读32();
+    for (let j = 0; j < 指令数; j++) {
+      const 号 = 读8();
+      if (号 >= 形状表.length) 失败("解包自检：不认的操作码 " + 号 + "（第 " + i + " 个函数 " + 名 + " 第 " + j + " 条）");
+      const 形 = 形状表[号];
+      if (形 === 1) 读16();
+      else if (形 === 2) 读32();
+      else if (形 === 3) 读串();
+      else if (形 === 4) { 读16(); 读8(); }
+      else if (形 === 5) { const n = 读16(); for (let k = 0; k < n; k++) 读串(); }
+      else if (形 === 6) { 读串(); 读16(); }
+      else if (形 === 7) 读值();
+    }
+  }
+  if (p !== 位) 失败("解包自检：解完落在 " + p + "，而包写到 " + 位 + " —— 有函数的指令条数写错了");
+}
 
 // ---- 三·二·二、第二个包：Myon 的回声 ----
 //

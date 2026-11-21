@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 236
+stage2_sectors equ 237
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -269,7 +269,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 59       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 61       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1099,6 +1099,8 @@ long_entry:
     call run_prog_app_test
     ; 包替自己声明要改的那一段：内核那张表第一次对包开口。
     call run_prog_hold_test
+    ; KID 的第一块：包问「名字 → 扇区」，查得到给一个非零数、查不到给 0。
+    call run_prog_kidlookup_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -3500,6 +3502,121 @@ exec:
     mov word [slurp_path], 0
     mov rax, 2
     lea rdx, [slurp_path]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 整数 → 十进制 UTF-16 串，写进 slurp_path 并交回串头（长度字段已填）。
+; rax = 数。只认非负整数 —— 0 打成 "0"，因为一个空串与「没有」在包里是同一件事，
+; 而索引要能说出「扇区 0」与「没查到」的差别。
+;
+; 它必须是局部的：exec: 段里那几十个 .op_xxx 都靠「上一个全局标签是 exec」来归属，
+; 中间插一个全局标签会把整条分派链切成两半，nasm 于是报 exec.op_call 未定义。
+.u64_to_u16:
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    mov rbx, 10
+    xor rcx, rcx
+    lea rsi, [slurp_path + 2]        ; 码元区
+    test rax, rax
+    jnz .u16_divide
+    mov word [rsi], 0x0030
+    mov word [slurp_path], 1
+    jmp .u16_done
+.u16_divide:
+    xor edx, edx
+    div rbx
+    push rdx
+    inc rcx
+    test rax, rax
+    jnz .u16_divide
+    mov word [slurp_path], cx
+    xor r8, r8
+.u16_emit:
+    pop rax
+    add al, 0x30
+    mov [rsi + r8 * 2], ax
+    inc r8
+    dec rcx
+    jnz .u16_emit
+.u16_done:
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+.op_str:
+    ; 一参：数（整数）。回来一个串：十进制。
+    ;
+    ; 为什么要有它：lookup 交回扇区号，而 write 只认串 —— 没有这一条，包问到的
+    ; 数一个字都说不出来，索引那一类包的全部输出都被它卡住。它只认非负整数；
+    ; 负数与小数的 f64 位模式在索引这一块不存在，交 "0"。
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    movq xmm0, rdx                   ; f64 位模式
+    cvttsd2si rax, xmm0              ; 只取整数部分（负数时这个结果是 -2^63）
+    test rax, rax
+    js .str_zero
+    call .u64_to_u16
+    jmp .str_put
+.str_zero:
+    mov word [slurp_path], 1
+    mov word [slurp_path + 2], 0x0030
+.str_put:
+    mov rax, 2                      ; 串
+    lea rdx, [slurp_path]
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_lookup:
+    ; 一参：路径（α:/ 起，与 list 同一个形状）。回来一个数 —— 起始扇区；找不到回来 0。
+    ;
+    ; 为什么要有它：KID 的第一块是「名字 → 扇区」的索引，而 list 只交名字、不交扇区；
+    ; fs_lookup 在宿主里查目录，包拿不到它。这一条把「按路径查一个文件」从宿主的
+    ; 私有例程变成包能问的问题，索引才写得出来。
+    ;
+    ; 与 list 共用 save_name 拼路径 —— 同一个理由：它俩不会同时在跑。
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    movzx ecx, word [rsi]
+    test rcx, rcx
+    jz .lookup_zero
+    cmp rcx, 128
+    ja .lookup_zero
+    lea rdi, [save_name]
+    mov word [rdi], 0x03B1
+    mov word [rdi + 2], 0x003A
+    mov word [rdi + 4], 0x002F
+    xor r8, r8
+.lookup_pcopy:
+    cmp r8, rcx
+    jae .lookup_pdone
+    mov ax, [rsi + 2 + r8 * 2]
+    mov [rdi + 6 + r8 * 2], ax
+    inc r8
+    jmp .lookup_pcopy
+.lookup_pdone:
+    mov word [rdi + 6 + rcx * 2], 0
+    mov rdi, save_name
+    push rbx                        ; fs_open_path 把字节数交在 rbx 里，而那是 pc
+    call fs_open_path
+    pop rbx
+    test rax, rax
+    jz .lookup_zero
+    cvtsi2sd xmm0, r15               ; 扇区号 < 2^53，位模式就是它自己
+    movq rdx, xmm0
+    jmp .lookup_put
+.lookup_zero:
+    xor edx, edx
+.lookup_put:
+    mov rax, 1                      ; 种类：数
     call push_val
     inc rbx
     jmp .loop
@@ -9779,6 +9896,50 @@ run_prog_hold_test:
     ret
 .missing:
     mov rsi, line_proghold_bad
+    call puts64
+    ret
+
+; KID 的第一块：包问「名字 → 扇区」。lookup 与 str 都是这一轮的内置，包函数 kidlookup
+; 对存在的名字与不存在的名字各查一次，自己写两行数（先一个非零的、再一个 0）。
+; 这一条只负责把那个函数叫起来 —— 数对不对由 run.mjs 读那两行判断。
+run_prog_kidlookup_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .kid_missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_kidlookup
+    mov r8, 9
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .kid_missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progkidlookup
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.kid_missing:
+    mov rsi, line_progkidlookup_bad
     call puts64
     ret
 
@@ -22463,6 +22624,8 @@ bi_name_textw: dw 0x0074, 0x0065, 0x0078, 0x0074, 0x0077
 bi_name_nextkey: dw 0x006E, 0x0065, 0x0078, 0x0074, 0x006B, 0x0065, 0x0079
 bi_name_runpkgn: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x006E
 bi_name_claimp: dw 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x0070
+bi_name_lookup: dw 0x006C, 0x006F, 0x006F, 0x006B, 0x0075, 0x0070
+bi_name_str: dw 0x0073, 0x0074, 0x0072
 builtin_table:
     dq 3
     dq bi_name_len
@@ -22533,6 +22696,12 @@ builtin_table:
 dq 6
 dq bi_name_claimp
 dq exec.op_claimp
+dq 6
+dq bi_name_lookup
+dq exec.op_lookup
+dq 3
+dq bi_name_str
+dq exec.op_str
     dq 0
     dq 0
     dq 0
@@ -22864,6 +23033,9 @@ line_true_flat: db "true", 0
 line_false_flat: db "false", 0
 ; 盘上那个程序包与它里面的入口。
 fs_prog_name: dw 0x0070, 0x0072, 0x006F, 0x0067, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E, 0
+name_kidlookup: dw 0x006B, 0x0069, 0x0064, 0x006C, 0x006F, 0x006F, 0x006B, 0x0075, 0x0070
+line_progkidlookup: db "Yunooka: prog kidlookup -> ", 0
+line_progkidlookup_bad: db "Yunooka: prog kidlookup missing", 0
 name_main: dw 0x006D, 0x0061, 0x0069, 0x006E
 name_sum: dw 0x0073, 0x0075, 0x006D
 name_win: dw 0x0077, 0x0069, 0x006E
