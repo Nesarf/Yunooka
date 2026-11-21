@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 237
+stage2_sectors equ 238
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1101,6 +1101,8 @@ long_entry:
     call run_prog_hold_test
     ; KID 的第一块：包问「名字 → 扇区」，查得到给一个非零数、查不到给 0。
     call run_prog_kidlookup_test
+    ; KID 的第二块：包扫根目录，名字行与扇区行交替出来。
+    call run_prog_kidscan_test
     ; 声明：一段内容被某个主体占着，别人写同一段就被挡。这一格只有区间与冲突，
     ; 签名与截止留给下一格 —— 它们要宿主签名与真实时间，都比两个数比大小贵。
     call run_claim_test
@@ -3493,15 +3495,40 @@ exec:
     jmp .list_entry
 .list_done:
     mov word [r10], r8w             ; 长度字段
+    ; 结果要活着回包：slurp_path 是共享缓冲，而包拿它当槽里的常驻串 —— 包下一次调
+    ; str（数变串也写 slurp_path）就会把它盖掉。2026-11-17 kidscan 扫到第二个名字时
+    ; S 已经变成「1028」：第一圈对、第二圈凭空失踪。所以这里拷进堆里，长度字段一起拷
+    ; （2 + 2N 字节），交回的是包自己的那一份。
+    mov rax, r8
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov rdi, rax
+    mov rsi, r10
+    mov rcx, r8
+    inc rcx
+    shl rcx, 1
+    xor r9, r9
+.list_copy:
+    cmp r9, rcx
+    jae .list_push
+    mov al, [rsi + r9]
+    mov [rdi + r9], al
+    inc r9
+    jmp .list_copy
+.list_push:
     mov rax, 2                      ; 串
-    mov rdx, r10
+    mov rdx, rdi
     call push_val
     inc rbx
     jmp .loop
 .list_empty:
-    mov word [slurp_path], 0
+    ; 空目录也交堆串：与上面同一个理由，而且长度零的串与「没有」在包里要分得开。
     mov rax, 2
-    lea rdx, [slurp_path]
+    call alloc64
+    mov word [rax], 0
+    mov rdx, rax
+    mov rax, 2
     call push_val
     inc rbx
     jmp .loop
@@ -9940,6 +9967,49 @@ run_prog_kidlookup_test:
     ret
 .kid_missing:
     mov rsi, line_progkidlookup_bad
+    call puts64
+    ret
+
+; KID 的第二块：包扫根目录，把每个名字与它的扇区各写一行。kidscan 自己输出
+; 「名字行、数字行」交替 —— 这一条只把函数叫起来，对错由 run.mjs 读那几行判断。
+run_prog_kidscan_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .scan_missing
+    mov rdi, r15
+    call fs_load
+    mov [pkg_base], rsi
+    mov rdi, name_kidscan
+    mov r8, 7
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .scan_missing
+    mov r12, rsi
+    mov qword [stack_top], 32
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov r15, rax
+    mov r14, rdx
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_progkidscan
+    call puts64
+    mov rax, r15
+    mov rdx, r14
+    call print_value
+    call put_nl64
+    ret
+.scan_missing:
+    mov rsi, line_progkidscan_bad
     call puts64
     ret
 
@@ -23034,8 +23104,11 @@ line_false_flat: db "false", 0
 ; 盘上那个程序包与它里面的入口。
 fs_prog_name: dw 0x0070, 0x0072, 0x006F, 0x0067, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E, 0
 name_kidlookup: dw 0x006B, 0x0069, 0x0064, 0x006C, 0x006F, 0x006F, 0x006B, 0x0075, 0x0070
+name_kidscan: dw 0x006B, 0x0069, 0x0064, 0x0073, 0x0063, 0x0061, 0x006E
 line_progkidlookup: db "Yunooka: prog kidlookup -> ", 0
 line_progkidlookup_bad: db "Yunooka: prog kidlookup missing", 0
+line_progkidscan: db "Yunooka: prog kidscan -> ", 0
+line_progkidscan_bad: db "Yunooka: prog kidscan missing", 0
 name_main: dw 0x006D, 0x0061, 0x0069, 0x006E
 name_sum: dw 0x0073, 0x0075, 0x006D
 name_win: dw 0x0077, 0x0069, 0x006E
