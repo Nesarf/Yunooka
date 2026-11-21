@@ -731,7 +731,27 @@
       "touches": [
         "README.md"
       ],
-      "notes": "清单由用户定下：Ichiwatashi（像素层与美术资源，窗口 UI 图标都从它出来）、Nanodesu 与 Torikago（安防：找可执行文件与看着它们）、Volcano-Separator（活动隔离）、Oak-Barrels（中继站）、KID（Kohane Index Desuno，索引）。共同点是都不属于应用那一层：一台没装任何应用的新机器上也要能跑起来，所以只能住在基础库里。这一条现在只是清单，一行代码都没有；每一个都要先回答同一个问题 —— 它的哪一部分必须在还没有操作系统的机器上就存在。 【移出 open】需要的条件按五件分开写，因为这一条从来不是一件事：Ichiwatashi 的像素层 —— 已经有了（pixel-layer 那条：实模式设 VGA 0x13、长模式写读 0xA0000、以及 Bresenham 画线与坐标变换）。安防那两件（Nanodesu 与 Torikago）的第一块砖也有了（signature-match：盘上规则、多行、报名字）。Volcano-Separator 的活动隔离——需要的条件是进程：它要隔开的是「正在跑的东西」，而 Yunooka 只有一个执行流。Oak-Barrels 的中继站——需要的条件是音频：它站在宿主与音频引擎之间，而这一层不存在。KID（索引）——这一件不需要任何新前提，它是五件里唯一还能直接开工的那件：扫盘、建一个名字到扇区的索引、按名字查。它没有被做，是时间而不是条件。所以它单独记在这里，条件一到它就该是下一个。结论：这一条作为整体不成立，所以移出 open；但它的五件里有两件的砖已经铺好，一件事只差时间，另外两件各等一个不存在的前提。把它写成 blocked 是为了让「还剩什么」一眼看得出来。 第六层（按魔数分析）起了一块砖：identify 认 HMYRB 魔数为包、认头 32 字节全可打印为文本。三条判据里前两条成立（hello.txt 认成 text、prog.hmtn 认成 package），而第三条 —— 一个改名成 fake.txt 的包 —— 回的是 unknown。**它没有成立，也没有被删掉。**为什么那一条最要紧：只有前两条的测试，一颗「按扩展名猜」的实现全过。所以第三条留着，而它现在红着；原因未查（最可能是 fake.txt 那个扇区写进去的字节与程序字节不一致，或者条目里的起始扇区对不上 —— 两条都能用一次读回前五个字节定位）。一条删掉关键项的判据比一条红的判据更贵：红的那条会有人来查，绿的那条不会。 【语言归属已定（用户点下）】这五件与 KID 全部要用 Himeyuri 写，不是 Yunooka 的内置功能，而是跑在它上面的包 —— 纯净的 Yunooka 原则上只认识 HMYR 写出来的东西。所以这一条的判据不是「Yunooka 里有一个叫 Nanodesu 的函数」，而是「盘上有一个 Nanodesu 的包，identify 认它为 package，而它能跑」。分层与判据写在新的 design/LAYERS.txt：引导链必须是机器码（总得有人把第一段字节放进第 0 个扇区），内核现在也是汇编而它就是要被重写的那一层，系统软件与应用全部是 HMYR，而 SDK 不在四层里（HIREN 是 Himeyuri 的 SDK，Yunooka 只负责跑 —— 所以「Yunooka 没有自己的 SDK」不是缺口）。另一条：KID 同时是 Yunooka 系统的一部分与 HIREN 里的一个成员，所以装 HIREN 前要先查 KID 在不在、在就跳过那一部分。「小心别装两遍」会忘，而「装之前查一遍」不会。 【KID 的成员已定：KPB 进 KID】用户确认 Kohane Processing Bundle（作编混）作为 KID 的一个成员 —— 那是「已经定下来的」那一条。所以 KID 的清单现在是：索引（Kohane 那六层）、即刻文件分析、盘健康、以及 KPB。而 KPB 那一条本机也有一条独立的账（KPB: 作编混 as a sealed KID add-on），两处指的是同一件事 —— 在这一侧它是「KID 的一个成员」，在那一侧它是「那一件产品怎么封」。"
+      "notes": "清单由用户定下：Ichiwatashi（像素层与美术资源，窗口 UI 图标都从它出来）、Nanodesu 与 Torikago（安防：找可执行文件与看着它们）、Volcano-Separator（活动隔离）、Oak-Barrels（中继站）、KID（Kohane Index Desuno，索引）。共同点是都不属于应用那一层：一台没装任何应用的新机器上也要能跑起来，所以只能住在基础库里。这一条现在只是清单，一行代码都没有；每一个都要先回答同一个问题 —— 它的哪一部分必须在还没有操作系统的机器上就存在。 【移出 open】需要的条件按五件分开写，因为这一条从来不是一件事：Ichiwatashi 的像素层 —— 已经有了（pixel-layer 那条：实模式设 VGA 0x13、长模式写读 0xA0000、以及 Bresenham 画线与坐标变换）。安防那两件（Nanodesu 与 Torikago）的第一块砖也有了（signature-match：盘上规则、多行、报名字）。Volcano-Separator 的活动隔离——需要的条件是进程：它要隔开的是「正在跑的东西」，而 Yunooka 只有一个执行流。Oak-Barrels 的中继站——需要的条件是音频：它站在宿主与音频引擎之间，而这一层不存在。KID（索引）——五件里唯一能直接开工的那件，而它已经开了两块（名字到扇区、扫根目录一层），拆成 kid 那一条接着走，这条不再重复它的账。结论：这一条作为整体不成立，所以移出 open；但它的五件里有两件的砖已经铺好，一件事只差时间，另外两件各等一个不存在的前提。把它写成 blocked 是为了让「还剩什么」一眼看得出来。 第六层（按魔数分析）起了一块砖：identify 认 HMYRB 魔数为包、认头 32 字节全可打印为文本。三条判据里前两条成立（hello.txt 认成 text、prog.hmtn 认成 package），而第三条 —— 一个改名成 fake.txt 的包 —— 回的是 unknown。**它没有成立，也没有被删掉。**为什么那一条最要紧：只有前两条的测试，一颗「按扩展名猜」的实现全过。所以第三条留着，而它现在红着；原因未查（最可能是 fake.txt 那个扇区写进去的字节与程序字节不一致，或者条目里的起始扇区对不上 —— 两条都能用一次读回前五个字节定位）。一条删掉关键项的判据比一条红的判据更贵：红的那条会有人来查，绿的那条不会。 【语言归属已定（用户点下）】这五件与 KID 全部要用 Himeyuri 写，不是 Yunooka 的内置功能，而是跑在它上面的包 —— 纯净的 Yunooka 原则上只认识 HMYR 写出来的东西。所以这一条的判据不是「Yunooka 里有一个叫 Nanodesu 的函数」，而是「盘上有一个 Nanodesu 的包，identify 认它为 package，而它能跑」。分层与判据写在新的 design/LAYERS.txt：引导链必须是机器码（总得有人把第一段字节放进第 0 个扇区），内核现在也是汇编而它就是要被重写的那一层，系统软件与应用全部是 HMYR，而 SDK 不在四层里（HIREN 是 Himeyuri 的 SDK，Yunooka 只负责跑 —— 所以「Yunooka 没有自己的 SDK」不是缺口）。另一条：KID 同时是 Yunooka 系统的一部分与 HIREN 里的一个成员，所以装 HIREN 前要先查 KID 在不在、在就跳过那一部分。「小心别装两遍」会忘，而「装之前查一遍」不会。 【KID 的成员已定：KPB 进 KID】用户确认 Kohane Processing Bundle（作编混）作为 KID 的一个成员 —— 那是「已经定下来的」那一条。所以 KID 的清单现在是：索引（Kohane 那六层）、即刻文件分析、盘健康、以及 KPB。而 KPB 那一条本机也有一条独立的账（KPB: 作编混 as a sealed KID add-on），两处指的是同一件事 —— 在这一侧它是「KID 的一个成员」，在那一侧它是「那一件产品怎么封」。"
+    },
+    {
+      "id": "kid",
+      "title": "KID 的索引：名字到扇区已通，扫根目录已通，剩多层与其余两半",
+      "scope": "stage",
+      "status": "open",
+      "parent": "resident",
+      "after": [
+        "system-software"
+      ],
+      "verifiedBy": [
+        "tools/run.mjs"
+      ],
+      "touches": [
+        "boot/stage2.asm",
+        "tools/build.mjs",
+        "tools/run.mjs"
+      ],
+      "notes": "从 system-software 里长出来的第一件。两块已做：一、lookup 与 str 两个内置（名字到扇区、数变串），包函数 kidlookup 查得到交扇区、查不到交 0，判据「索引」在 run.mjs；二、kidscan 扫根目录，二十四个名字各带扇区号，判据「索引扫」要前三个名字三个互不相同的非零数。途中修了两个真 bug：strsub 第三参是数量不是终点（当成终点用，逐字符探测取多了）；op_list 交回共享缓冲 slurp_path，循环里 str 把它盖掉，于是第一圈对、第二圈凭空失踪 —— 现在 op_list 结果进堆。还补上一个判据口子：「索引扫」一度只被汇总表引用、没进大 && 链 —— 会报告但不决定的判据是最安静的失败。剩：多层（目录条目再扫一层，lookup 已能交类型）、以及 system-software 里列的那两半（盘健康、即刻分析）。",
+      "state": "两块已做；多层是下一块，机制都在（lookup 交类型、list 拿一层名字）。"
     },
     {
       "id": "browser",
