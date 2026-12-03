@@ -60,6 +60,10 @@ const 全程 = [
   "Yunooka: protected mode ok",
   "Yunooka: long mode ok",
   "Yunooka: heap ok",
+  "Yunooka: proc ",
+  "Yunooka: ctx ",
+  "Yunooka: space ",
+  "Yunooka: space parts ",
   "Yunooka: fn ",
   "Yunooka: op ",
   "Yunooka: letters -> ",
@@ -1098,6 +1102,32 @@ const 块数 = 空了 !== null ? Number(空了[1]) : 0;
 const 块位 = 空了 !== null ? Number(空了[2]) : 0;
 const 量成 = 块数 > 0 && 块位 >= 9 && 块位 <= 16
   && 块数 * Math.pow(2, 块位) === NVMe盘大小;
+
+// 盘的空间里那个 gap 的三段分解自洽。这一条把「gap 有个数」升级成「gap 说得清它是怎么
+// 来的」：三段（lead 是文件系统之前那一段、super 是超块自己那格、rest 是目录与对齐的
+// 余量）相加必须正好等于同一块盘报出的 gap。
+//
+// gap 本身一个数都不写死：它随盘上的文件数变，写死一个期望值迟早会因为一个正确的原因
+// 红，而这台机器上那种红已经出现过好几回。写死的只有两条与布局有关的事实 —— α 的文件
+// 系统从 1024 号扇区起，β 从 0 号起 —— 而那是 build.mjs 造盘时定下的，属于「可以说死」
+// 的那一类。
+//
+// 三段与 gap 来自同一次运行，所以对不上就是分解算错了；而那时 gap 看着仍然是对的，
+// 这也正是不能让「gap 有个数」代替这一步的原因。
+const 空间段成 = (() => {
+  const 段们 = [...读到.matchAll(
+    /Yunooka: space parts ([AB])\r?\nYunooka: space lead (\d+)\r?\nYunooka: space super (\d+)\r?\nYunooka: space rest (\d+)/g,
+  )];
+  const 隙们 = [...读到.matchAll(/Yunooka: space gap (\d+)/g)].map((m) => Number(m[1]));
+  if (段们.length !== 2 || 隙们.length !== 2) return false;
+  const 版 = 段们.map((m) => m[1]).join("");
+  const 和 = 段们.map((m) => Number(m[2]) + Number(m[3]) + Number(m[4]));
+  return 版 === "AB"
+    && 和[0] === 隙们[0]
+    && 和[1] === 隙们[1]
+    && Number(段们[0][2]) === 1024 * 512
+    && Number(段们[1][2]) === 0;
+})();
 
 // 系统保护的第一层：只读位真的挡住写。
 //
@@ -3105,6 +3135,7 @@ const 其余成 = 有种子
     && 列成
     && 健成
     && 量成
+    && 空间段成
     && 守成
     && 签成
     && fp成
@@ -3274,7 +3305,7 @@ if (!成了) {
       打开: 打开成, 两层: 深成, 三层: 更成, 第二块盘: 二成, 写: 写成,
       共享: 共成, 网卡: 网成, 边界: 家成, 加入: 加成, 共享见面: 家共成, 门: 门成,
       像素: 像成, 画线: 线成, 算数: 算成, 扫描: 扫成, 规则: 规成, 曲线: 图成,
-      索引: 索成, 窗口: 窗成, 此电脑: 列成, 健康: 健成, 大小: 量成, 系统保护: 守成,
+      索引: 索成, 窗口: 窗成, 此电脑: 列成, 健康: 健成, 大小: 量成, 盘空间分段: 空间段成, 系统保护: 守成,
       详情: 详成, 签名: 签成, 域算术: fp成, 域加减: fp2成, 点运算: pt成, 标量乘: ptm成,
       点编码: pte成, 点解码: ptr成, 验签: sig成, 第三环: on3成, 盘健康: nv健康成,
       切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成,

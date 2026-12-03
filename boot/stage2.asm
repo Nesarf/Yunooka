@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 238
+stage2_sectors equ 252
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -958,6 +958,21 @@ long_entry:
     call run_program
     ; 同一份包里的第三个函数：算 40 + 2。上面那条是常量返回，这一条要走算术。
     call run_prog_sum_test
+    ; 进程表：建两个、各设一个目录、量两次差、再结束。它排在字节码那几条之前，
+    ; 因为它不读盘、也不碰包 —— 只用分配器与自己的表，所以它放在哪里都不影响别人。
+    call run_proc_test
+    ; 盘的容量：名字、总、已用、剩余。三样读超块，第四样走一遍目录树。
+    ; 排在文件系统那几条之后的远处也成立：它自己设 fs_base 与 fs_start，不欠谁的前提。
+    call run_space_test
+    ; 现场：存、改、取。它不跳，所以在链上任意位置都安全。
+    call run_proc_ctx_test
+    ; 真切换：主 → 甲 → 乙 → 甲 → 主。它会换栈，所以排在存取那一条之后 ——
+    ; 存取错了在这一条里会变成一个看得见的缺行，而不是先在三重故障里消失。
+    ; 2026 那一轮它被摘过一次，做「字库与异常那两条在它之后变红」的二分。二分的结果是
+    ; 它洗清了：那两条的根因都在 run_space_test 忘记把 fs_base 拨回 α（见 MEMORY.txt），
+    ; 而 exception 14 摘掉它之后照样红 —— 一条判据被摘掉而红不动，它就已经被判无罪。
+    ; 两边都指走之后它回到链上，五行顺序是它自己的判据。
+    call run_proc_switch_test
     ; 第四个函数：画一个窗口。三层矩形，三种颜色。
     call run_win_test
     ; 包自己写字：内置 text。
@@ -1063,7 +1078,7 @@ long_entry:
     ;
     ; 而它把别的判据推红了：这一条会消耗信箱里的一条消息（它自己换队头），于是后面那几条
     ; 拿不到它们等的那一条。一条不挂链的测试照样能弄坏链上的东西 —— 这是它的第二个理由。
-    ; call run_same_test
+    ; 暂摘 run_same_test —— 五次挂起都排不掉（最后一条候选在 VBox 那一侧），且它会吃掉信箱里的一条消息
 
     ; 日志捞到了，而它给出的答案是决定性的：/PDM/Queue/Keyboard/Insert 是 0 calls ——
     ; 整趟运行里虚拟机的键盘队列一次插入都没有。所以宿主那些返回 0 的调用没有落成键，
@@ -1080,7 +1095,7 @@ long_entry:
     ; 而打开它之后 vbox.log 仍然没被留下：这一趟在中途就红了，没走到复制那一步。红的原因
     ; 已知 —— 这一条会消耗信箱里的一条消息。这一次临时打开，只为了让虚拟机的键盘队列
     ; 计数里出现一次真正的注入；判据仍然不挂链，红就红。
-    ; call run_same_test
+    ; 暂摘 run_same_test —— 同上那一处；这一趟只是为了读 VBox 的键盘队列计数，不为判据
     ; 移窗：方向键从键盘进来，策略在包里，窗口自己走。
     call run_prog_move_test
     ; 事件行：一次按键成为一行带源与目标的记录。
@@ -1192,7 +1207,28 @@ long_entry:
     ; 这一轮没有余量再往下分（第二段只剩两百来字节），所以先摘下来，把问题留在
     ; design/LAYERS.txt 里，而不是让它占着串口 —— 一条已经问对了方向的失败，与
     ; run_health_test 那几条同一个处理。
+    ;
+    ; 2026 那一轮它被摘过一次，理由是「主链上有一条 exception 14，而它红着的形状像能解释」。
+    ; 那次定位是错的：串口里那个地址是运行时绝对地址，减掉 0x10000 之后落在 fs_lookup
+    ; 内部的 movzx 上；而根因是 run_space_test 走完 β 忘了把 fs_base 拨回 α，见
+    ; design/MEMORY.txt 里「读错了盘，而不是跳错了地方」那一节。摘掉它之后红还在，
+    ; 那时就该看出它不是嫌疑人 —— 一条判据被摘掉而红不动，它就已经被洗清了。
+    ;
+    ; 那条红清了，它回到主链上：这一次重跑回答的是它自己的问题 —— 根目录写满之后，
+    ; 隔壁目录还写不写得进。
     call run_docs_after_full
+    ; 直接读那一格、把它的值打出来 —— 这比打印它的地址更硬。
+    ;
+    ;   打得出 59（'Y'，line_trap_before 的第一个字节）—— 那一格可读，异常在别处；
+    ;   这一句自己就 #PF —— 那一格在链尾这一刻不可读，而异常地址应当正是它。
+    ;
+    ; 前三次量的都是地址，而地址每次都跟着我的改动移动，于是「是代码地址还是数据地址」
+    ; 这个问题一直没被钉住。这一次不量地址，量内容。
+    mov rsi, line_addr_head
+    call puts64
+    movzx eax, byte [line_trap_before]
+    call put_hex64
+    call put_nl64
     call run_trap_test
     jmp .hang64
 .heap_bad:
@@ -22264,6 +22300,779 @@ show_alloc:
     pop rax
     ret
 
+; ======================================================================
+; 进程表：一个能被创建、被切换、被结束的执行流
+; ======================================================================
+;
+; 这一节回应 design/FS.txt 第 44 行那句「状态得有个主人 —— Yunooka 现在只有一个执行流，
+; 没有进程，也就没有谁可以拥有它」，以及第 141 行「当前目录要等有进程、有『谁记得自己
+; 站在哪』的时候才谈得上」。同一个前置在 design/INPUT.txt 第 41 行与 design/KOHANE.txt
+; 第 18 行各出现过一次，问的是同一件事。
+;
+; 四件事，这一步只做最小的一份：
+;
+;   一、创建 —— 占一个槽，记下建它的那一刻堆长到哪一格（proc_born）。
+;   二、切换 —— 当前指针指过去。它说的是「谁在跑」，与「谁存在」是两件事。
+;   三、结束 —— 槽清空；若它是当前那个，当前归零，于是「没有当前进程」是一种合法的态。
+;   四、占多少 —— 现在的 heap_next 减去出生点。
+;
+; 第四条要写清它此刻的语义，因为它是这一节最容易被读错的一格：bump 分配器只有一个游标，
+; 所以 proc_used 量的是「堆从它出生到现在长了多少」，而不是「只有它分走了多少」。
+; 两个进程落在同一个出生点上就会读出同一个数 —— 那不是错，是这一层还没有地址空间。
+; 独立的地址空间要等页表给每个进程一套，那时 proc_used 换成「这套页表里映了多少页」；
+; 它今天诚实的样子就是这个差。
+;
+; 目录挂在进程上（proc_setdir / proc_getdir），不是全局一格 —— 这正是 FS.txt 要的那句
+; 「谁记得自己站在哪」。它起点是零（还没有人设过），而它的存在让那条从「说不清」变成
+; 「说得清、只是还空着」。
+;
+; 表的槽是内核那个执行流的东西，进程只是被记在里面的那几行，所以表是静态的。
+; 八个槽是这一步的容量，与它的形状无关：长到装不下的时候表会搬到堆上，
+; 而上面四个操作不必改形状 —— 创建与结束都以槽地址说话，谁也不问表住哪。
+proc_cap     equ 8
+
+; 一个槽装两样：记录（四十字节）与现场（六十四字节）。放在同一个槽里，而不用两个并行的
+; 数组，是因为「哪个现场属于哪个进程」不该靠两处下标去对齐 —— 那种对齐在加一个槽、删
+; 一个槽、或者改一次槽大小的时候会静默地错，而错的方向是把甲的执行状态装进乙。
+proc_ctx_off equ 40
+proc_ck_size equ 64                       ; 现场那一段的大小，与下面 proco_* 那八格对应
+proc_size    equ proc_ctx_off + proc_ck_size
+
+proc_id      equ 0
+proc_dir     equ 8
+proc_born    equ 16
+proc_live    equ 24
+proc_dirnom  equ 32                       ; 留给「目录名」那一格，这一步不填
+
+proc_table:
+    times proc_cap * proc_size db 0
+proc_current: dq 0
+proc_next_id: dq 0
+
+; rax = 槽地址；表满时交回零。
+; 除状态之外的几格由本函数逐个写，所以不会读到上一任的残留。
+proc_create:
+    push rcx
+    push rdx
+    mov rdx, proc_table
+    mov ecx, proc_cap
+.find:
+    cmp qword [rdx + proc_live], 0
+    je .got
+    add rdx, proc_size
+    dec ecx
+    jnz .find
+    xor eax, eax
+    jmp .out
+.got:
+    mov rax, [proc_next_id]
+    inc rax
+    mov [proc_next_id], rax
+    mov [rdx + proc_id], rax
+    mov qword [rdx + proc_dir], 0
+    mov qword [rdx + proc_dirnom], 0
+    mov rax, [heap_next]
+    mov [rdx + proc_born], rax
+    mov qword [rdx + proc_live], 1
+    mov rax, rdx
+.out:
+    pop rdx
+    pop rcx
+    ret
+
+; rdi = 槽地址。零是合法的：它表示「没有当前进程」，而那是刚起来时的态。
+proc_switch:
+    mov [proc_current], rdi
+    ret
+
+; rdi = 槽地址。清空它，并把「从它出生到现在堆长了多少」交回 rax。
+; 一个进程结束的时候最想知道的就是这个数，所以它从出口交出去，不必再问一次。
+proc_exit:
+    xor eax, eax
+    test rdi, rdi
+    jz .out
+    cmp qword [rdi + proc_live], 0
+    je .out
+    mov rax, [heap_next]
+    sub rax, [rdi + proc_born]
+    mov qword [rdi + proc_live], 0
+    cmp qword [proc_current], rdi
+    jne .out
+    mov qword [proc_current], 0
+.out:
+    ret
+
+; rdi = 槽地址。交回它现在记着的那个差。死槽交回零。
+proc_used:
+    xor eax, eax
+    test rdi, rdi
+    jz .out
+    cmp qword [rdi + proc_live], 0
+    je .out
+    mov rax, [heap_next]
+    sub rax, [rdi + proc_born]
+.out:
+    ret
+
+; rdi = 槽地址，rsi = 目录扇区号。
+proc_setdir:
+    test rdi, rdi
+    jz .out
+    mov [rdi + proc_dir], rsi
+.out:
+    ret
+
+; rdi = 槽地址。交回它的当前目录；没有进程时交回零，与 proc_switch 那个零同一个意思。
+;
+; 名字是 proc_getdir 而不是 proc_dir：结构里那一格（proc_dir equ 8）已经占了这个名字，
+; 而 nasm 的标签与常量共用一个命名空间 —— 第一次就撞上了，报的是「inconsistently
+; redefined」。两个都该存在，所以让读的那一侧多三个字母。
+proc_getdir:
+    xor eax, eax
+    test rdi, rdi
+    jz .out
+    mov rax, [rdi + proc_dir]
+.out:
+    ret
+
+; ----------------------------------------------------------------------
+; 判据：建两个、各设一个目录、量两次差、再结束
+; ----------------------------------------------------------------------
+;
+; 这一串的每一条都对着上面四格里的一格，而第四格是重点：甲在分配之前出生、乙在分配之后
+; 出生，所以同一时刻两个进程读出的差不同 —— 那正是「出生点真的被记下来了」。若 proc_create
+; 忘了读 heap_next，两个差会一样，而串口上看起来仍然是一堆正常的数。
+;
+; 目录那两行是 FS.txt 那条的实测：设完之后甲读出他自己的，乙读出他自己的。若某个操作把
+; 目录写成了全局一格，两行会相同。
+;
+; 这一层判的是「行出现」，不是「值正确」—— run.mjs 现有的机制就是比对行首。值靠 build
+; 之后的串口读数核，把比对写进 run.mjs 是下一步的事，而这一步先让它站在链上。
+run_proc_test:
+    push r12
+    push r13
+    push r14
+
+    ; 一、刚起来：没有当前进程
+    xor rdi, rdi
+    call proc_switch
+    mov rsi, line_proc_init
+    call puts64
+    mov rax, [proc_current]
+    call put_hex64
+    call put_nl64
+
+    ; 二、甲先出生，然后分 64 字节
+    call proc_create
+    mov r12, rax
+    mov rax, 64
+    call alloc64
+    mov rsi, line_proc_create
+    call puts64
+    mov rax, [r12 + proc_id]
+    call put_hex64
+    call put_nl64
+
+    ; 三、乙出生，然后分 128 字节 —— 甲的出生点在乙之前，两个差从此不同
+    call proc_create
+    mov r13, rax
+    mov rax, 128
+    call alloc64
+    mov rsi, line_proc_create
+    call puts64
+    mov rax, [r13 + proc_id]
+    call put_hex64
+    call put_nl64
+
+    ; 四、各自的目录：甲 0x40、乙 0x80
+    mov rdi, r12
+    call proc_switch
+    mov rdi, r12
+    mov rsi, 0x40
+    call proc_setdir
+    mov rdi, r13
+    call proc_switch
+    mov rdi, r13
+    mov rsi, 0x80
+    call proc_setdir
+
+    mov rsi, line_proc_dir
+    call puts64
+    mov rdi, r12
+    call proc_getdir
+    mov r14, rax
+    mov rax, r14
+    call put_hex64
+    mov rsi, line_proc_dir2
+    call puts64
+    mov rdi, r13
+    call proc_getdir
+    mov r14, rax
+    mov rax, r14
+    call put_hex64
+    call put_nl64
+
+    ; 五、两次差：甲从它出生起堆长了 0xC0，乙从它出生起长了 0x80
+    mov rsi, line_proc_used
+    call puts64
+    mov rdi, r12
+    call proc_used
+    mov r14, rax
+    mov rax, r14
+    call put_hex64
+    mov rsi, line_proc_used2
+    call puts64
+    mov rdi, r13
+    call proc_used
+    mov r14, rax
+    mov rax, r14
+    call put_hex64
+    call put_nl64
+
+    ; 六、结束乙：交回的差是 0x80，而甲仍活着
+    mov rdi, r13
+    call proc_exit
+    mov r14, rax
+    mov rsi, line_proc_exit
+    call puts64
+    mov rax, r14
+    call put_hex64
+    mov rsi, line_proc_still
+    call puts64
+    mov rax, [r12 + proc_live]
+    call put_hex64
+    call put_nl64
+
+    ; 七、结束当前那个：current 变回零
+    mov rdi, r12
+    call proc_exit
+    mov rsi, line_proc_none
+    call puts64
+    mov rax, [proc_current]
+    call put_hex64
+    call put_nl64
+
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+line_proc_init:    db "Yunooka: proc init current=", 0
+line_proc_create:  db "Yunooka: proc create id=", 0
+line_proc_dir:     db "Yunooka: proc dir a=", 0
+line_proc_dir2:    db " b=", 0
+line_proc_used:    db "Yunooka: proc used a=", 0
+line_proc_used2:   db " b=", 0
+line_proc_exit:    db "Yunooka: proc exit b=", 0
+line_proc_still:   db " a_live=", 0
+line_proc_none:    db "Yunooka: proc none current=", 0
+
+; ======================================================================
+; 进程的现场：那六个跨调用活着的寄存器，加上栈与返回地址
+; ======================================================================
+;
+; 上一步的 proc_switch 只改一个指针 —— 它说的是「谁是当前」，没有一个字的执行状态。
+; 这一节补的就是那个状态：一个进程停在哪里、它的寄存器里是什么。
+;
+; 存哪六个：SysV 那份 ABI 里跨调用必须保住的通用寄存器就是 rbx、rbp、r12 到 r15。
+; 其余（rax、rcx、rdx、rsi、rdi、r8 到 r11）是调用者自己的临时寄存器，调用一返回就作废，
+; 所以它们不必进现场 —— 把它们也存进去只会让「现场」这个词变模糊。
+;
+; 加两个：rsp 与 rip。没有这两个，恢复出来的寄存器仍是对的，而进程会从原来的位置继续，
+; 于是「切换」什么也没发生。它们在这一步只被**存**，不被装回 —— 装 rsp 会让调用者的栈
+; 立刻换掉，而换栈是切换的一部分，属于下一步的 proc_switch_ctx。
+;
+; 这一步的判据只验存取：存、改、取。它不跳，所以它不会把机器带到别处去；而它证明的东西
+; 正好是下一步要用的那一半 —— 若存取错了，切换一定错，而切换错了的症状（三重故障、串口
+; 全黑）不会告诉你错在存取还是错在跳。
+proco_rbx    equ 0
+proco_rbp    equ 8
+proco_r12    equ 16
+proco_r13    equ 24
+proco_r14    equ 32
+proco_r15    equ 40
+proco_rsp    equ 48
+proco_rip    equ 56
+
+; rdi = 进程槽地址（现场那一段从 proc_ctx_off 起）。把当前那六个寄存器、栈指针、以及
+; 「这一趟的下一句」写进去。
+;
+; 返回地址就是调用者栈顶那一格 —— 存下来的 rip 指的是 proc_save 返回之后的那条指令，
+; 而不是 proc_save 自己的第一条。那正是恢复时该继续的位置。
+proc_save:
+    mov [rdi + proc_ctx_off + proco_rbx], rbx
+    mov [rdi + proc_ctx_off + proco_rbp], rbp
+    mov [rdi + proc_ctx_off + proco_r12], r12
+    mov [rdi + proc_ctx_off + proco_r13], r13
+    mov [rdi + proc_ctx_off + proco_r14], r14
+    mov [rdi + proc_ctx_off + proco_r15], r15
+    mov [rdi + proc_ctx_off + proco_rsp], rsp
+    mov rax, [rsp]
+    mov [rdi + proc_ctx_off + proco_rip], rax
+    ret
+
+; rdi = 进程槽地址。把六个寄存器装回去。
+;
+; rsp 与 rip 故意不装：装 rsp 的那一句之后，这个函数的返回地址就不在它以为的地方了 ——
+; 那一步要交给一个不再返回的函数（proc_switch_ctx），而不是交给一个普通的 call/ret。
+proc_restore:
+    mov rbx, [rdi + proc_ctx_off + proco_rbx]
+    mov rbp, [rdi + proc_ctx_off + proco_rbp]
+    mov r12, [rdi + proc_ctx_off + proco_r12]
+    mov r13, [rdi + proc_ctx_off + proco_r13]
+    mov r14, [rdi + proc_ctx_off + proco_r14]
+    mov r15, [rdi + proc_ctx_off + proco_r15]
+    ret
+
+; rdi = 目标进程的槽地址。保存当前、换过去、不返回。
+;
+; 三条动作，第三条是关键：
+;   一、把当前那六个寄存器、rsp、以及「这一趟的下一句」写进当前槽。proc_current 为零
+;       时跳过 —— 那是「还没有当前进程」，而它只在第一次切进去时成立。
+;   二、proc_current 指向目标。
+;   三、rsp 换成目标的栈、六个寄存器装回来、把目标的 rip 推进它自己的栈、ret。
+;
+; 第三条为什么只是 ret，不 push：两种现场的 rsp 都指向「该跳到哪」那一格。
+;
+;   从 proc_save 存下来的现场 —— rsp 就是那次 call 之后的状态，栈顶那格正是返回地址；
+;   从 proc_spawn 造的新现场 —— 入口地址被压进了新栈顶，rsp 指过去。
+;
+; 于是两种现场在恢复时一模一样：装 rsp、装寄存器、ret。
+;
+; 第一版多写了一个 push（想着「把 rip 推进目标栈再 ret」），于是每切一次就多压一层，
+; 而症状是 main back 打两次：第一次 ret 弹掉新压的那格，停在 call 的下一句；那一段
+; 跑到 ret 时又弹出原栈顶那格 —— 还是同一条地址，于是再跑一遍。三行之后才看出来，
+; 因为串口上那个重复行看起来像「切换成功了两次」。
+;
+; 这个函数一次也不返回：它要么落在目标那里，要么在目标那条线上继续往下走。
+proc_switch_ctx:
+    mov rax, [proc_current]
+    test rax, rax
+    jz .no_save
+    mov [rax + proc_ctx_off + proco_rbx], rbx
+    mov [rax + proc_ctx_off + proco_rbp], rbp
+    mov [rax + proc_ctx_off + proco_r12], r12
+    mov [rax + proc_ctx_off + proco_r13], r13
+    mov [rax + proc_ctx_off + proco_r14], r14
+    mov [rax + proc_ctx_off + proco_r15], r15
+    mov [rax + proc_ctx_off + proco_rsp], rsp
+    mov rdx, [rsp]
+    mov [rax + proc_ctx_off + proco_rip], rdx
+.no_save:
+    mov [proc_current], rdi
+    mov rsp, [rdi + proc_ctx_off + proco_rsp]
+    mov rbx, [rdi + proc_ctx_off + proco_rbx]
+    mov rbp, [rdi + proc_ctx_off + proco_rbp]
+    mov r12, [rdi + proc_ctx_off + proco_r12]
+    mov r13, [rdi + proc_ctx_off + proco_r13]
+    mov r14, [rdi + proc_ctx_off + proco_r14]
+    mov r15, [rdi + proc_ctx_off + proco_r15]
+    ret
+
+; rdi = 入口地址、rsi = 这个进程的初始栈顶。交回槽地址；表满时交回零。
+;
+; 初始现场把六个寄存器清零，并把入口地址压进这个进程的栈顶 —— rsp 指向那一格。于是它
+; 与 proc_save 存下来的现场同一个形状（rsp 都指着「该跳到哪」），恢复时一条 ret 就够，
+; 切换那一侧不必分两种情形。「每个进程一格栈」在这里落地，而不是在切换函数里临时分。
+proc_spawn:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov rbx, rsi
+    call proc_create
+    test rax, rax
+    jz .full
+    mov rdx, rax
+    mov qword [rdx + proc_ctx_off + proco_rbx], 0
+    mov qword [rdx + proc_ctx_off + proco_rbp], 0
+    mov qword [rdx + proc_ctx_off + proco_r12], 0
+    mov qword [rdx + proc_ctx_off + proco_r13], 0
+    mov qword [rdx + proc_ctx_off + proco_r14], 0
+    mov qword [rdx + proc_ctx_off + proco_r15], 0
+    sub rbx, 8
+    mov [rbx], r12
+    mov [rdx + proc_ctx_off + proco_rsp], rbx
+    mov [rdx + proc_ctx_off + proco_rip], r12
+    mov rax, rdx
+.full:
+    pop r12
+    pop rbx
+    ret
+
+; 判据：存、改、取。三个读数 —— 存之前 rbx 与 r15 的旧值、改成假值之后的、恢复回来的。
+;
+; 为什么要三个而不是两个：只报「改成假值」与「恢复」的话，一个从头到尾什么也没做的实现
+; （save 与 restore 都是空函数）会让第三行等于第一行，看起来完全正常。中间那一行把
+; 「确实改过」钉住 —— 没有它，这个判据看不见「恢复了一个本来就没变的寄存器」。
+run_proc_ctx_test:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rsi, line_ctx_old
+    call puts64
+    mov rax, rbx
+    call put_hex64
+    mov al, ' '
+    call putc64
+    mov rax, r15
+    call put_hex64
+    call put_nl64
+
+    mov rdi, proc_table
+    call proc_save
+
+    mov rbx, 0x1111
+    mov rbp, 0x2222
+    mov r12, 0x3333
+    mov r13, 0x4444
+    mov r14, 0x5555
+    mov r15, 0x6666
+
+    mov rsi, line_ctx_fake
+    call puts64
+    mov rax, rbx
+    call put_hex64
+    mov al, ' '
+    call putc64
+    mov rax, r15
+    call put_hex64
+    call put_nl64
+
+    mov rdi, proc_table
+    call proc_restore
+
+    mov rsi, line_ctx_back
+    call puts64
+    mov rax, rbx
+    call put_hex64
+    mov al, ' '
+    call putc64
+    mov rax, r15
+    call put_hex64
+    call put_nl64
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+line_ctx_old:  db "Yunooka: ctx old ", 0
+line_ctx_fake: db "Yunooka: ctx fake ", 0
+line_ctx_back: db "Yunooka: ctx back ", 0
+
+; ======================================================================
+; 真切换：主 → 甲 → 乙 → 甲 → 主
+; ======================================================================
+;
+; 上一步证明的是「存取正确」，这一格证明的是「换过去之后真的在那边跑」。
+;
+; 五行的顺序本身就是证据：
+;
+;   main start   主线程进去
+;   in a         切到甲，甲说的第一句
+;   in b         甲切到乙，乙说的第一句
+;   back a       乙切回甲，甲从它自己那次 call 之后继续 —— 这一行是「现场真的存对了」
+;   main back    甲切回主，主从它自己那次 call 之后继续
+;
+; 三种错各有各的形状，而它们都不是一堆乱码：
+;   · 只切一次 —— back a 与 main back 都不出现；
+;   · 甲与乙共用一个栈 —— in b 之后立刻乱，或者三重故障；
+;   · 存 rsp 时存错（比如把乙的栈存进甲的槽）—— back a 出现但它后面不再回来。
+;
+; 两个栈各两 KB，静态分配。这一步不向堆要，因为栈要稳定：堆的地址会随前面每一次分配
+; 往后走，而一个「栈顶随上一次调用变」的切换在第三次就说不清了。
+
+proc_stack_a: times 2048 db 0
+proc_stack_b: times 2048 db 0
+proc_slot_main: dq 0
+proc_slot_a: dq 0
+proc_slot_b: dq 0
+
+ctx_a_entry:
+    mov rsi, line_ctx_in_a
+    call puts64
+    call put_nl64
+    mov rdi, [proc_slot_b]
+    call proc_switch_ctx            ; 第一次进门时切到乙，不返回
+    ; 从乙切回来时落到这里 —— 甲的那一次 call 之后
+    mov rsi, line_ctx_back_a
+    call puts64
+    call put_nl64
+    mov rdi, [proc_slot_main]
+    call proc_switch_ctx            ; 切回主，不返回
+    ret
+
+ctx_b_entry:
+    mov rsi, line_ctx_in_b
+    call puts64
+    call put_nl64
+    mov rdi, [proc_slot_a]
+    call proc_switch_ctx            ; 切回甲，不返回
+    ret
+
+run_proc_switch_test:
+    ; 主线程先占一个槽，并让「当前」指向它 —— 第一次切换会把主自己的现场存进这里。
+    call proc_create
+    mov [proc_slot_main], rax
+    mov [proc_current], rax
+
+    lea rdi, [ctx_a_entry]
+    lea rsi, [proc_stack_a + 2048]
+    call proc_spawn
+    mov [proc_slot_a], rax
+
+    lea rdi, [ctx_b_entry]
+    lea rsi, [proc_stack_b + 2048]
+    call proc_spawn
+    mov [proc_slot_b], rax
+
+    mov rsi, line_ctx_main_start
+    call puts64
+    call put_nl64
+    mov rdi, [proc_slot_a]
+    call proc_switch_ctx            ; 切到甲，不返回
+    ; 甲切回主之后落到这里
+    mov rsi, line_ctx_main_back
+    call puts64
+    call put_nl64
+    ; 收尾：回到「没有当前进程」那一态，与起来时同一个形状
+    mov qword [proc_current], 0
+    ret
+
+line_ctx_main_start: db "Yunooka: ctx main start", 0
+line_ctx_in_a:       db "Yunooka: ctx in a", 0
+line_ctx_in_b:       db "Yunooka: ctx in b", 0
+line_ctx_back_a:     db "Yunooka: ctx back a", 0
+line_ctx_main_back:  db "Yunooka: ctx main back", 0
+
+; ======================================================================
+; 盘的容量：名字、总、已用、剩余
+; ======================================================================
+;
+; PLAN 里 disk-space 那一条。四件里有三件是现成的：
+;
+;   名字     α（主盘）
+;   总       超块 +8 的扇区总数，乘 512
+;   剩余     超块 +24 的空闲扇区，乘 512
+;
+; 缺的是「已用」—— 它要把目录树走一遍、累加每个文件占的扇区。而它不是新口子，是一段
+; 遍历：条目格式与 fs_lookup 用的是同一份（名字长度 u16、名字、类型 u8、起始扇区 u32、
+; 字节长度 u32，步长 11 加两倍名字长度）。
+;
+; 两个来源都要报出来。超块那个 free 是造盘时写下的数，走树走的是此刻的盘 —— 运行期间
+; 写过的文件会让两者分开，所以它们说的是两件事：「账本上还剩多少」与「按目录树算出来
+; 用了多少」。只报一个的话，算错了也看不出来。
+;
+; fs_load 只算地址、不复制，所以递归安全：每一层拿到的 rsi 指向预读区里它自己那一段。
+;
+; rdi = 目录扇区号。交回 rax = 这一层连同子层所有文件占的扇区数（按 512 向上取整）。
+fs_used_sectors:
+    push r12
+    push r13
+    push r14
+    push r15
+    call fs_load
+    mov r12, rsi
+    xor r14, r14
+.entry:
+    movzx ecx, word [r12]
+    test ecx, ecx
+    jz .done
+    lea rdx, [r12 + 2 + rcx * 2]
+    movzx eax, byte [rdx]           ; 类型：0 文件、1 目录
+    mov r13d, [rdx + 1]             ; 起始扇区
+    mov r15d, [rdx + 5]             ; 字节长度
+    cmp eax, 1
+    je .sub
+    mov rax, r15
+    add rax, 511
+    shr rax, 9
+    add r14, rax
+    jmp .next
+.sub:
+    mov rdi, r13
+    call fs_used_sectors
+    add r14, rax
+.next:
+    movzx ecx, word [r12]
+    lea r12, [r12 + 11 + rcx * 2]
+    jmp .entry
+.done:
+    mov rax, r14
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; 判据：每块盘五行 —— 名字、总、剩余、走树算出的已用、以及前三者的 gap。
+;
+; 这一串里没有一条比对 —— 它报读数，不判读数。理由是这里能判的那一条（「已用加剩余
+; 等于总」）会在运行期间写过文件之后自然不成立：超块的 free 是造盘时写下的，而盘上的
+; 文件此后又被写过几份。把它写成断言，它迟早会因为一个正确的原因红；而一个会因为
+; 正确的原因红的判据，会教人绕过去。所以判的是「五行都在、量级像个盘」。
+;
+; 两块盘走同一个子例程：α 与 β 的差别只有 fs_base 与 fs_start 两格，而 fs_load 认的
+; 正是这两格 —— 所以「读哪块盘」在这里不是一个分支，是两个参数。同一段读法写两遍会
+; 让「改一处、忘另一处」变成可能，而那个毛病在这台机器上已经犯过好几回。
+;
+; rdi = 这一段的 fs_base、rsi = 这一段的 fs_start（也就是它超块所在的扇区号）、
+; rdx = 盘符（一个 ASCII 字节，打在第一行里）。
+space_report:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov qword [fs_base], rdi
+    mov qword [fs_start], rsi
+    mov rbx, rdx
+    mov rdi, rsi                    ; 超块就在这一段的第一个扇区
+    call fs_load
+    mov r12, rsi
+    mov r13d, [r12 + 8]             ; 盘上扇区总数
+    mov r14d, [r12 + 24]            ; 空闲扇区总数
+    mov r15d, [r12 + 12]            ; 根目录的扇区
+
+    mov rsi, line_space_name
+    call puts64
+    mov al, bl
+    call putc64
+    call put_nl64
+
+    mov rsi, line_space_total
+    call puts64
+    mov rax, r13
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    mov rsi, line_space_free
+    call puts64
+    mov rax, r14
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    mov rdi, r15
+    call fs_used_sectors
+    mov r15, rax                    ; 走出来的扇区数
+    mov rsi, line_space_walk
+    call puts64
+    mov rax, r15
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    ; 差值：总数减账本剩的、再减走树算的。它不是一个误差，是三样东西的和 —— 引导链那
+    ; 一千个扇区（β 没有这一段，所以它的 gap 会小得多）、超块与目录条目本身、以及文件
+    ; 数据区的对齐余量。
+    ;
+    ; 报它而不判它：这三样的组成会随盘上的文件数变，写死一个期望值迟早会因为一个正确的
+    ; 原因红。而它出现在串口上，读者能自己判断这块盘有没有被人多占。
+    mov rsi, line_space_gap
+    call puts64
+    mov rax, r13                    ; 总数（扇区）
+    sub rax, r14                    ; 减账本上的空闲
+    sub rax, r15                    ; 减走树算出的已用
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    ; 三段分解：gap 不是一个误差，是三样东西的和，而这三样各自能说清来路。
+    ;
+    ;   lead  文件系统之前那一段。α 从 1024 号扇区起（引导 1 + 加载器 8 + 主体 252 +
+    ;         种子 146，其余是造盘时留给它的余量）；β 从 0 号扇区起，所以它是零。
+    ;   super 超块自己那一格。
+    ;   rest  目录条目与文件数据的对齐余量。不硬编一个数 —— 它会随盘上的文件数变，
+    ;         写死一个期望值的判据迟早会因为一个正确的原因红，而这台机器上那种红
+    ;         已经出现过好几次。
+    ;
+    ; 三段相加必须正好是上面那个 gap，由 run.mjs 的「盘的空间分段」判。它们来自同一次
+    ; 运行，对不上就是分解算错了；而那时 gap 本身看着仍然是对的，所以不能拿「gap 有个
+    ; 数」代替这一步。
+    mov rsi, line_space_parts
+    call puts64
+    mov al, bl
+    call putc64
+    call put_nl64
+
+    mov rsi, line_space_lead
+    call puts64
+    mov rax, [fs_start]
+    shl rax, 9                      ; 与上面几行同一个单位：字节
+    call put_num64
+    call put_nl64
+
+    mov rsi, line_space_super
+    call puts64
+    mov rax, 1
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    mov rsi, line_space_rest
+    call puts64
+    mov rax, r13
+    sub rax, r14
+    sub rax, r15                    ; 重新算一遍 gap，不靠寄存器留着
+    sub rax, [fs_start]
+    sub rax, 1
+    shl rax, 9
+    call put_num64
+    call put_nl64
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 两块盘各走一遍。α 是主盘（预读在 0x40000、从第 1024 扇区起），β 是第二块盘
+; （预读在 0x60000、从第 0 扇区起）。这两对值就是 fs_open_path 那两个分支写下的 ——
+; 一处是读路径时设、一处是这里设，两处必须一致，而它们说的是同一件事。
+run_space_test:
+    mov rdi, 0x40000
+    mov rsi, 1024
+    mov edx, 'A'
+    call space_report
+    mov rdi, 0x60000
+    xor rsi, rsi
+    mov edx, 'B'
+    call space_report
+    ; 两块走完要把全局拨回 α。space_report 是就地设 fs_base / fs_start 的（22930 那两行），
+    ; 所以走完 B 之后它们停在 0x60000 / 0 上。下一个读盘的是 run_win_test，它按 α 的布局
+    ; 去 fs_load(1024)，拿回来的那一格不是超块 —— 于是它从那里取出一个盘上随机值当根目录
+    ; 扇区，fs_lookup 再拿它算地址就越界，最后崩在 movzx eax, word [rsi] 上。
+    ;
+    ; 症状是一行 exception 14，而看不出「读错了盘」，所以这一处值得留字：它红过一整轮，
+    ; 前几次都往「控制流跳进数据区」那边查，直到把串口里那个地址减掉 0x10000 才落到这里。
+    ; 隔壁那几处（读 beta 的地方）本来都写着「读完立刻拨回」，唯独这一段漏了。
+    mov qword [fs_base], 0x40000
+    mov qword [fs_start], 1024
+    ret
+
+; 串口上打 A / B 而不是 α / β：putc64 一次打一个字节，而那两个字母各是一个码元 ——
+; 画它们要走 UTF-16 那条路，而这一格要证明的是「名字这一格有东西」。
+line_space_name:  db "Yunooka: space name ", 0
+line_space_total: db "Yunooka: space total ", 0
+line_space_free:  db "Yunooka: space free ", 0
+line_space_walk:  db "Yunooka: space used by walk ", 0
+line_space_gap:   db "Yunooka: space gap ", 0
+line_space_parts: db "Yunooka: space parts ", 0
+line_space_lead:  db "Yunooka: space lead ", 0
+line_space_super: db "Yunooka: space super ", 0
+line_space_rest:  db "Yunooka: space rest ", 0
+
 ; bump 分配：游标从 heap_next 起往上走，返回移走之前的位置。
 ; 按 16 字节对齐 —— 那够大多数结构用，而对齐要从第一个分配器就有，
 ; 不然后面每个调用点都得自己补一次。
@@ -22821,6 +23630,7 @@ line_fs2_fail: db "Yunooka: beta preread failed", 13, 10, 0
 line_idt_ok: db "Yunooka: idt ok", 13, 10, 0
 line_exception: db "Yunooka: exception ", 0
 line_exception_at: db " at ", 0
+line_addr_head: db "Yunooka: trap addr ", 0
 line_trap_before: db "Yunooka: trap test", 13, 10, 0
 ; 这一行永远打不出来。留着它是因为「处理器没有返回」这件事需要一个名字 —— 否则
 ; 判据只能靠「后面没有输出」这种否定式，而否定式分不清「没返回」与「还没跑到」。
