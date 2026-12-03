@@ -1241,8 +1241,42 @@
       "state": "等待这一侧的 C++ 落地；形状不用再定（照 hmyr 的 BASELIB.txt 接）。"
     }
   ],
+  "structure": {
+    "layout": "根下四条真目录：boot/ 是唯一进入产物的一段，从 512 字节的引导扇区到保护模式里的一切；tools/ 是判据与构建，只在开发机上跑、不进任何发行产物、不进种子；design/ 是设计与这一份地图；keys/ 是公钥常量。build/ 是产物目录而不是内容 —— 它由 tools/build.mjs 从 boot/ 重建出来，所以不进这一张表。YunookA/ 是分支仓库、自带 .git，它的账记在它自己那份 PLAN 里，不算这一本的。",
+    "entries": {
+      "boot/": "引导扇区、二阶段装载与保护模式里的一切（.asm/.inc），判据要从串口上读的那二十几行就在这里产生",
+      "tools/": "判据引擎（起虚拟机、读串口、比对）与构建器（生成种子字节码）；十六份 .mjs，全部跑在开发机上",
+      "design/": "二十八份纯文本设计与这一份目标网络：上位路线、层与名字、语言组合、发布规矩都在这",
+      "keys/": "公钥常量：签名链那一侧用来验的那一半"
+    }
+  },
+  "status": {
+    "summary": "六十八个目标里四十三个的判据跑过并通过；十三个前提到齐只差做完；十一个 blocked 各自写清了在等什么；项目级那一条是包分发，还没有做完。一次加电就是一次判据，所以这份图上的 done 比别处重。",
+    "asOf": "2026-12-03",
+    "metrics": {
+      "goalsDone": 43,
+      "goalsOpen": 13,
+      "goalsBlocked": 11,
+      "goalsActive": 1
+    }
+  },
+  "environment": {
+    "tools": [
+      "node",
+      "virtualbox"
+    ],
+    "runtimes": [
+      "node >= 20"
+    ],
+    "borrowed": [
+      "himeyri: bin/hmyr.mjs —— 一期借来的启动器；这一侧要等 HMYR 写的 VM 才能还上这张借据"
+    ]
+  },
   "sections": [
+    "structure",
     "units",
-    "plan"
+    "status",
+    "plan",
+    "environment"
   ]
 }
