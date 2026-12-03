@@ -22,7 +22,7 @@
       "after": [],
       "verifiedBy": ["tools/borrowed-door.mjs"],
       "touches": ["README.md", "design/HOSTDOOR.txt", "tools/borrowed-door.mjs"],
-      "notes": "三条候选：应用里的资源、被别的程序拉起来的组件、由 YunookA 自己托管的壳。三条不等价 —— 选了哪一条，宿主口长什么样就定了。这一条没有答案之前，别的目标只能停在纸面上，所以它排在所有代码之前。\n\n【2026-12-03：答案写进了 design/HOSTDOOR.txt】提问的形态与答案的形态不一样：三条候选回答的不是同一个问题。拆成两句之后各自的位置就出来了 —— 字节从哪来（三条各给一个答案），谁在跑它（只有一条：YunookA 这个应用的进程，这是安卓的硬约束）。所以答案是三条并存、职责不同：壳是底座（私有目录里的程序库，别的入口最终都落到这里）、资源是出厂默认（第一次启动把 assets/programs/ 复制进程序库，之后不再读 assets）、组件是外口（Intent 把字节交进来，跑完 setResult 交回，缺省十秒超时与桌面 run_program 一致）。\n\n真正的收获在接口上：安卓把 hmyr_load 的形状逼出来了。资源给的是流、组件给的是字节，三条来源里只有壳那一条有真路径 —— 所以这一侧的形状是 load_bytes(vm, 字节, 长)。这不是安卓特有的事，板子上本来就是「烧在 Flash 里的一段字节」那个入口（hmyr-port.h 第 45 行：路径只是钥匙）。一句话：宿主口这个问题的答案，落地成了一句接口上的减法 —— hmyr_load 不再收路径。\n\n能力面七组里四组原样、env 换所指、process 收缩成 launch(Intent)、terminal 整个空掉而 print 的出口换成「字节缓冲 + 文本视图」。三处改动没有一处是「安卓做不到」，全是在安卓上那件事变成了另一件事。\n\n状态是 active 而不是 done：答案有了，而验它要一台机器。HOSTDOOR.txt 第十节把判据切成两半 —— 在桌面上现在就能验的（load_bytes 与 load 同答案、三条入口收敛到「字节 + 出口」、空能力不自称会），与要一台参考机的（assets 复制、Intent 收发、超时与结果交回）。下一步是前半的第一条，那一步不需要安卓。"
+      "notes": "三条候选：应用里的资源、被别的程序拉起来的组件、由 YunookA 自己托管的壳。三条不等价 —— 选了哪一条，宿主口长什么样就定了。这一条没有答案之前，别的目标只能停在纸面上，所以它排在所有代码之前。\n\n【2026-12-03：答案写进了 design/HOSTDOOR.txt】提问的形态与答案的形态不一样：三条候选回答的不是同一个问题。拆成两句之后各自的位置就出来了 —— 字节从哪来（三条各给一个答案），谁在跑它（只有一条：YunookA 这个应用的进程，这是安卓的硬约束）。所以答案是三条并存、职责不同：壳是底座（私有目录里的程序库，别的入口最终都落到这里）、资源是出厂默认（第一次启动把 assets/programs/ 复制进程序库，之后不再读 assets）、组件是外口（Intent 把字节交进来，跑完 setResult 交回，缺省十秒超时与桌面 run_program 一致）。\n\n真正的收获在接口上：安卓把 hmyr_load 的形状逼出来了。资源给的是流、组件给的是字节，三条来源里只有壳那一条有真路径 —— 所以这一侧的形状是 load_bytes(vm, 字节, 长)。这不是安卓特有的事，板子上本来就是「烧在 Flash 里的一段字节」那个入口（hmyr-port.h 第 45 行：路径只是钥匙）。一句话：宿主口这个问题的答案，落地成了一句接口上的减法 —— hmyr_load 不再收路径。\n\n能力面七组里四组原样、env 换所指、process 收缩成 launch(Intent)、terminal 整个空掉而 print 的出口换成「字节缓冲 + 文本视图」。三处改动没有一处是「安卓做不到」，全是在安卓上那件事变成了另一件事。\n\n状态是 active 而不是 done：答案有了，而验它要一台机器。HOSTDOOR.txt 第十节把判据切成两半 —— 在桌面上现在就能验的（load_bytes 与 load 同答案、三条入口收敛到「字节 + 出口」、空能力不自称会），与要一台参考机的（assets 复制、Intent 收发、超时与结果交回）。下一步是前半的三条 —— 三条都做完了（同日）：himeyri 的 test/loadbytes.test.mjs（10 项）、test/sources.test.mjs（17 项）、test/caps-report.test.mjs（27 项），tools/borrowed-door.mjs 一次跑完，三态各自清楚。而第三条落地时交出了一件真事：himeyri 的文件组声明里有 io.file.directories 而这侧没有 ensureDir，那是一条挂着的过宣称，现在在能力报告的「缺」栏里。剩下的一半是一条机器的事，不是判据的事。"
     },
     {
       "id": "sdk",
@@ -70,14 +70,14 @@
     }
   ],
   "structure": {
-    "layout": "这一侧现在是三样东西加一份判据：README 是门口那块牌子（三条候选与那句减法），design/ 是设计与两份记录，tools/ 是从这一侧跑得动的判据。没有代码目录 —— 而这是有意的：host-door 的答案是一句接口上的减法，它落在 hmyr 那一侧的 vm/ 里，不落在这一侧，所以 src/ 要等 sdk 那一条。",
+    "layout": "这一侧现在是三样东西加一借据：README 是门口那块牌子（三条候选与那句减法），design/ 是设计与两份记录，tools/ 是从这一侧跑得动的判据。没有代码目录 —— 而这是有意的：host-door 的答案是一句接口上的减法，它落在 hmyr 那一侧的 vm/ 里，不落在这一侧，所以 src/ 要等 sdk 那一条。",
     "entries": {
       "design/": "设计与两份记录：PLAN.json 是这条网络，HOSTDOOR.txt 是宿主口那十一节",
-      "tools/": "判据。现在只有一份，而且它是借来的 —— 它跑 hmyr 仓库里的 loadbytes.test.mjs，借据的三态写在文件头上"
+      "tools/": "判据。现在是一份跑三张 —— tools/borrowed-door.mjs 依次跑 himeyri 仓库里那三份判据（第十节的一、二、三），借据的三态写在文件头上"
     }
   },
   "status": {
-    "summary": "六条目标里 host-door 有答案、reference-devices 有名单，其余四条等那两条；判据一条，借自语言仓库，实跑通过。",
+    "summary": "六条目标里 host-door 有答案、reference-devices 有名单，其余四条等那两条；判据三条，全借自语言仓库，实跑通过（10 + 17 + 27 项）。",
     "asOf": "2026-12-03",
     "metrics": {
       "goalsDone": 1,
@@ -88,7 +88,7 @@
   "environment": {
     "tools": ["node"],
     "runtimes": ["node >= 20"],
-    "borrowed": ["himeyri: test/loadbytes.test.mjs — the first judge this side runs, and it still lives in the language repository"]
+    "borrowed": ["himeyri: test/loadbytes.test.mjs — the subtraction itself: the path form reads the file and hands the bytes to the byte form, so 'the same answer' is one function called twice", "himeyri: test/sources.test.mjs — the three entries converge: a shell, a resource table and a component all reach the host door as bytes, and the judge compares four things rather than three (load, call, number, and the bytes the exit received)", "himeyri: test/caps-report.test.mjs — an empty capability does not claim to be able: the report reads the declaration, and the first time anything read it, it found an over-claim (io.file.directories with no ensureDir on that side)"]
   },
   "edges": [
     { "from": "identity", "to": "host-door", "kind": "parent" },
