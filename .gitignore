@@ -1,6 +1,6 @@
 build/
 keys/
 boot/pubkey.inc
-# YunookA is a branch repository of this one and lives inside the work tree on purpose.
-# It is not pushed until it is finished, so it must never be committed from here.
+# YunookA is a branch repository of this one: it lives in the work tree on purpose and
+# is pushed to this same repository as the branch yunooka-android, never as part of main.
 YunookA/
