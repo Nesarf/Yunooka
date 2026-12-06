@@ -36,7 +36,7 @@
       其余 10 个                                 audit、scan-local、trace、langs、
                                                 ed25519、hexfont、genconst…
 
-    design/*.txt       28 个文件   10,379 行    另有 LAYERS.txt 十九万字节、
+    design/*.txt       29 个文件   10,797 行    另有 LAYERS.txt 十九万字节、
                                                STATUS.txt 十三万字节、
                                                PLAN.json 三十一万字节
 
