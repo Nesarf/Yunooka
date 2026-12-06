@@ -971,9 +971,7 @@
       "after": [
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/HIREN.txt"
       ],
@@ -988,9 +986,7 @@
       "after": [
         "pixel-layer"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/HIREN.txt",
         "design/NAMES.txt"
@@ -1006,9 +1002,7 @@
       "after": [
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/HIREN.txt",
         "design/NAMES.txt"
@@ -1044,9 +1038,7 @@
       "after": [
         "myon"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/PHAETHON.txt",
         "design/NAMES.txt"
@@ -1082,9 +1074,7 @@
       "after": [
         "input-sources"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/ADMISSION.txt",
         "design/INPUT.txt"
@@ -1101,9 +1091,7 @@
       "after": [
         "admission"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/LYCORIS.txt",
         "design/HIREN.txt",
@@ -1121,9 +1109,7 @@
       "after": [
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/CARTHAMUS.txt",
         "design/CLAIM.txt"
@@ -1140,9 +1126,7 @@
       "after": [
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/CLAIM.txt"
       ],
@@ -1158,9 +1142,7 @@
       "after": [
         "pixel-layer"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/GLYPH.txt"
       ],
@@ -1177,9 +1159,7 @@
         "hmgk",
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/RHODONITE.txt"
       ],
@@ -1195,9 +1175,7 @@
       "after": [
         "filesystem"
       ],
-      "verifiedBy": [
-        "tools/run.mjs"
-      ],
+      "verifiedBy": [],
       "touches": [
         "design/LAYERS.txt"
       ],
