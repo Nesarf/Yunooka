@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 252
+stage2_sectors equ 253
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -18735,6 +18735,46 @@ run_nvme_health:
     call put_num64
     call put_nl64
 
+    ; 能力位：还是这一页，只是另外四段。位置必须在下面那条命令之前 ——
+    ; Get Log Page 的数据落点也是 nvme_log，它会把 Identify Controller 整页盖掉，
+    ; 盖完之后再读这四段，读到的会是 SMART 页的头几个字节，而那些数看着像能力位。
+    ;
+    ; 四段各自回答一件不同的事，所以这不是「顺手多打几个数」：
+    ; OACS（offset 256，u16）可选管理命令支持 —— SMART 读不出来的时候，
+    ;   它是「这个控制器本来能做哪些管理动作」的直接答案；
+    ; LPA（offset 261，u8）日志页属性 —— 它决定 SMART / Health 那一页怎么读；
+    ; NN（offset 516，u32）命名空间数 —— 而上面那一行容量只报了其中一个；
+    ; VWC（offset 525，u8）易失写缓存 —— 掉电时数据在不在，看它。
+    ;
+    ; 四个值一次读完再打印：puts64 与 put_num64 都不保证保留 rbx，
+    ; 而这一页里每一次重取 [nvme_log] 都是一次多余的内存读。
+    mov rbx, [nvme_log]
+    movzx eax, word [rbx + 256]
+    mov [nvme_oacs], rax
+    movzx eax, byte [rbx + 261]
+    mov [nvme_lpa], rax
+    mov eax, [rbx + 516]
+    mov [nvme_nn], rax
+    movzx eax, byte [rbx + 525]
+    mov [nvme_vwc], rax
+    mov rsi, line_nvme_caps
+    call puts64
+    mov rax, [nvme_oacs]
+    call put_hex64
+    mov rsi, line_nvme_lpa
+    call puts64
+    mov rax, [nvme_lpa]
+    call put_num64
+    mov rsi, line_nvme_nn
+    call puts64
+    mov rax, [nvme_nn]
+    call put_num64
+    mov rsi, line_nvme_vwc
+    call puts64
+    mov rax, [nvme_vwc]
+    call put_num64
+    call put_nl64
+
     ; 第三条命令：Get Log Page 拿 SMART / Health（opcode 0x02，LID 0x02）。
     ;
     ; 这一条以前被整段拿掉过，理由是「命令成功而返回一页零」。但那一版的读法没有留在
@@ -24767,6 +24807,14 @@ nvme_serial: times 24 db 0
 nvme_ns: dq 0
 nvme_nsze: dq 0
 nvme_lbads: dq 0
+nvme_oacs: dq 0
+nvme_lpa: dq 0
+nvme_nn: dq 0
+nvme_vwc: dq 0
+line_nvme_caps: db "Yunooka: nvme caps ", 0
+line_nvme_lpa: db " lpa ", 0
+line_nvme_nn: db " nn ", 0
+line_nvme_vwc: db " vwc ", 0
 line_nvme_ns: db "Yunooka: nvme ns ", 0
 line_nvme_nstimeout: db "Yunooka: nvme ns timeout", 13, 10, 0
 line_nvme_diag: db "Yunooka: nvme diag ", 0
