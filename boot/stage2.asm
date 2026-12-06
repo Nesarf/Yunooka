@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 253
+stage2_sectors equ 256
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -2799,40 +2799,71 @@ exec:
 .op_readline:
     cmp r14, 0
     jne .builtin_unknown
-
     ; readline：把宿主攒的那一行交给包，形状是包里认的「u16 长度 + 码元」。
     ;
     ; 这一条与 write 合起来就是 LAYERS 第六节第二条判据：一个包通过 Myon 读一行、
     ; 写一行。而它比 write 多证明一件事 —— 包拿到的字不是自己写死的，是这一趟运行时
     ; 从外面进来的。一个「打印固定字符串」的实现过不了它。
     ;
-    ; 长度截到 255 个码元。超出的部分不交给包，而不是静默截断：这一版没有「包读到一半
-    ; 还想再要」的机制，所以给它的必须是一整行，或者一个明说的短行。
+    ; 从这一格起它只是「复位之后取一段」，段长 255：真正的取法在下面 .rl_take 那一处，
+    ; 而 readslice 走同一条。两件事分开是因为它们的语义不同 —— readline 每次都从行首
+    ; 开始（旧调用者都这么用），readslice 接着上一次停下的地方（「再要」的意思）。
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    jmp .rl_take
+
+; readslice：一次给一段，段长由包给。游标在宿主这一侧，每调一次前进一段。
+;
+; 为什么要有它：readline 一次给一整行而截到 255，旧注释写的是「超出的不交给包」——
+; 那对一行六十个字符是对的，对更长的行就是丢字，而丢掉的字节在串口上看不出来。
+; 这一条把「还能再要」变成真的：回到长度 0 的串就是到头了。
+;
+; 段长是参数而不是写死的 255，理由在判据那一侧：主机逐个送键、每个之间四十毫秒，
+; 所以一条判据只送得动八十个字符左右；在那种行上 255 那一段永远给不满，
+; 一个写死 255 的实现与一个正确的实现读数一样。段长三十就分开了。
+.op_readslice:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val                    ; rax = 种类，rdx = 这一段最多几个码元
+    mov [rl_want], rdx
+    ; 夹紧到 255：myon_line 那 520 字节只放得下 255 个码元（外加 u16 长度）。
+    ; 这个上限不是随手挑的数，它是那块缓冲区的容量 —— 不夹就是一个越界写，
+    ; 而越界写不报错，只会让一串与它无关的判据同时红（这一层踩过两次）。
+    cmp qword [rl_want], 255
+    jbe .rl_take
+    mov qword [rl_want], 255
+    ; 游标不清零：这一段的起点是上一次停下的地方。
+.rl_take:
     mov rsi, [sh_line_ptr]
     test rsi, rsi
     jz .rl_empty
     lea rdi, [myon_line]
+    mov r8, [rl_pos]
     xor ecx, ecx
 .rl_copy:
-    mov al, [rsi + rcx]
+    cmp rcx, [rl_want]
+    jae .rl_done
+    mov al, [rsi + r8]
     test al, al
     jz .rl_done
     cmp al, 10
     je .rl_done
-    cmp ecx, 255
-    jae .rl_done
     movzx eax, al
     mov [rdi + 2 + rcx * 2], ax
-    inc ecx
+    inc rcx
+    inc r8
     jmp .rl_copy
 .rl_done:
     mov [rdi], cx                   ; u16 长度
+    mov [rl_pos], r8                ; 走到哪儿了：下一段从这里起
     mov rax, 2                      ; 串
     mov rdx, rdi
     call push_val
     inc rbx
     jmp .loop
 .rl_empty:
+    ; 宿主这一侧根本没有行：给空值，而不是长度 0 的串。两件事要分得开 ——
+    ; 「没有行」与「这一行读完了」在串口上是两条不同的结论。
     xor eax, eax
     xor edx, edx
     call push_val
@@ -8576,6 +8607,8 @@ shell_missing:
 read_line_keys:
     mov qword [line_len], 0
     mov r10, 20000000              ; 窗口：主机逐个送键，每个之间留五十毫秒，这里等着
+                                   ; 这一格不再为了长行放宽 —— 放宽会让整套慢四十秒，
+                                   ; 而那四十秒是从关机前 flush 的时间里挤出来的
 .key:
     mov dx, 0x64
     in al, dx
@@ -8609,7 +8642,7 @@ read_line_keys:
     cmp al, 13
     je .done
     mov rcx, [line_len]
-    cmp rcx, 63
+    cmp rcx, 511                   ; line_buf 是 512 字节，最后一格留给零收尾
     jae .next                      ; 满了就丢：截断会变成另一条命令
     lea rdi, [line_buf]
     mov [rdi + rcx], al
@@ -23487,6 +23520,7 @@ name_echo: dw 0x0065, 0x0063, 0x0068, 0x006F
 bi_name_len: dw 0x006C, 0x0065, 0x006E
 bi_name_write: dw 0x0077, 0x0072, 0x0069, 0x0074, 0x0065
 bi_name_readline: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x006C, 0x0069, 0x006E, 0x0065
+bi_name_readslice: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x0073, 0x006C, 0x0069, 0x0063, 0x0065
 bi_name_border: dw 0x0062, 0x006F, 0x0072, 0x0064, 0x0065, 0x0072
 bi_name_runpkg: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067
 bi_name_runpkg1: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x0031
@@ -23555,6 +23589,9 @@ builtin_table:
     dq 8
     dq bi_name_readline
     dq exec.op_readline
+    dq 9
+    dq bi_name_readslice
+    dq exec.op_readslice
     dq 6
     dq bi_name_border
     dq exec.op_border
@@ -24167,10 +24204,10 @@ keymap:
 ; 键盘那一行的缓冲。64 字节够一条命令；超出的部分丢掉而不是截断成另一条命令 ——
 ; 一条被悄悄截断的命令会在后面以「unknown command」的样子出现，而那不是真正的原因。
 align 8
-line_buf: times 64 db 0
+line_buf: times 512 db 0
 line_len: dq 0
 ; 同一个名字的 UTF-16 版本：键盘给的是 ASCII 字节，而种子里存的是码元。
-line_buf16: times 128 db 0
+line_buf16: times 1024 db 0
 ; Shift 有没有按着。表里只有小写与不用 Shift 的字符，所以它只用来把 = 变成 +。
 shift_state: db 0
 ; 当前在扫哪一个包。种子的地址是 0x70000，而盘上读进来的包住在预读区里 ——
@@ -25157,6 +25194,11 @@ fs_cmd_echo: db "echo"
 sh_wordlen: dq 0
 ; shell 认下的那一行在哪。内置 readline 从这里取 —— 而它存的是指针，内容留在原地。
 sh_line_ptr: dq 0
+; readslice 的游标：这一行已经给到第几个字节了。它住在宿主这一侧，因为「读到哪儿」
+; 是宿主与包之间的关系，而不是包自己的状态 —— 包死了再起一个也应当接着读。
+rl_pos: dq 0
+; 这一段的长度上限：readline 写 255，readslice 由包给、再夹到 255（缓冲区容量）。
+rl_want: dq 0
 ; readline 交出去的串：u16 长度 + 最多 255 个码元。
 myon_line: times 520 db 0
 line_shell_prompt: db "Yunooka: shell> ", 0
