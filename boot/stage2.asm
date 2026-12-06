@@ -1195,6 +1195,8 @@ long_entry:
     call run_list_test
     ; 第八个函数：删掉一份文件，再数一数那一层还剩几个名字。
     call run_remove_test
+    ; 第九个函数：把一行八个字符按 3、2、3、3 分四次取，验游标真的在前进。
+    call run_slice_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
     ; 目录写满：该拒绝，而且不许吃掉邻居。排在最后，因为它会把根目录占满。
@@ -2396,6 +2398,46 @@ truthy:
     stc
     ret
 
+; ---- slice_copy：从宿主那一行抄一段 ----
+;
+; 这段逻辑本来长在 .rl_take 里，抽成函数是为了让一条判据能直接调它三次 —— readline
+; 与 readslice 走的是同一条，所以「分段正确」这件事不必绕经一个包才看得到。
+;
+; 读：sh_line_ptr（宿主攒的那一行）、rl_pos（这一段的起点）、rl_want（最多几个码元）
+; 写：myon_line 的 u16 长度与码元、rl_pos（前进后的位置）
+; 出：rax = 1 有行（rdi = myon_line，rcx = 这一段几个码元）
+;     rax = 0 宿主这一侧根本没有行 —— 调用者要把它与「这一行读完了」分开，
+;     因为「没有行」与「读到头了」在串口上是两条不同的结论。
+slice_copy:
+    mov rsi, [sh_line_ptr]
+    test rsi, rsi
+    jz .none
+    lea rdi, [myon_line]
+    mov r8, [rl_pos]
+    xor ecx, ecx
+.loop:
+    cmp rcx, [rl_want]
+    jae .done
+    mov al, [rsi + r8]
+    test al, al
+    jz .done
+    cmp al, 10
+    je .done
+    movzx eax, al
+    mov [rdi + 2 + rcx * 2], ax
+    inc rcx
+    inc r8
+    jmp .loop
+.done:
+    mov [rdi], cx                   ; u16 长度
+    mov [rl_pos], r8                ; 走到哪儿了：下一段从这里起
+    mov rax, 1
+    ret
+.none:
+    xor eax, eax
+    xor ecx, ecx
+    ret
+
 ; 跑一个函数：入口处栈里已经有参数（这一版只有一个），rsi/r13 由 find_fn 给好。
 exec:
     call scan_instrs
@@ -2834,28 +2876,9 @@ exec:
     mov qword [rl_want], 255
     ; 游标不清零：这一段的起点是上一次停下的地方。
 .rl_take:
-    mov rsi, [sh_line_ptr]
-    test rsi, rsi
+    call slice_copy
+    test rax, rax
     jz .rl_empty
-    lea rdi, [myon_line]
-    mov r8, [rl_pos]
-    xor ecx, ecx
-.rl_copy:
-    cmp rcx, [rl_want]
-    jae .rl_done
-    mov al, [rsi + r8]
-    test al, al
-    jz .rl_done
-    cmp al, 10
-    je .rl_done
-    movzx eax, al
-    mov [rdi + 2 + rcx * 2], ax
-    inc rcx
-    inc r8
-    jmp .rl_copy
-.rl_done:
-    mov [rdi], cx                   ; u16 长度
-    mov [rl_pos], r8                ; 走到哪儿了：下一段从这里起
     mov rax, 2                      ; 串
     mov rdx, rdi
     call push_val
@@ -8066,6 +8089,62 @@ idt_common:
 ; 把条目的名字长度置零会把后面整条链切断。所以实现要把后面的条目往前挪，而判据要的
 ; 正是「挪过之后链还通着、而少了一条」—— 若只把名字弄没而链断了，list 会数到第一条
 ; 就停，长度是 9 而不是 24。
+; ---- run_slice_test：分段读的判据 ----
+;
+; 它不经过包，也不读键盘：先把一行八个字符挂到 sh_line_ptr 上，再用段长 3、2、3、3
+; 连取四次。四段的形状应当依次是 [fil][es][abc][]。
+; 一个每次都从行首抄的实现给 [fil][fil][fil][fil]；
+; 一个把段长写死在 255 的实现第一次就拿走全部八个字符，给 [filesabc][][][]。
+; 三种形状在串口上分得开，而它们正是这一条要分开的三件事。
+;
+; 为什么不能靠包来验：主机送键四十毫秒一个，一条判据只送得动八十来个字符，
+; 在那种行上 255 那一段永远给不满，于是「写死 255」与「按参数取」读数一样。
+; 段长三才把它们分开，而段长三是宿主自己给的，不必请一个包来要。
+run_slice_test:
+    mov rsi, line_slice_head
+    call puts64
+    ; 先把宿主原本挂着的那一行收起来，测完还回去 —— 这一条借走了 sh_line_ptr，
+    ; 而 myon 那条判据要的是键盘读来的行。第一版把它清成 0，myon 那一条当场红。
+    mov rax, [sh_line_ptr]
+    push rax
+    lea rax, [slice_probe]
+    mov [sh_line_ptr], rax
+    mov qword [rl_pos], 0
+
+    mov qword [rl_want], 3
+    call slice_copy
+    call put_gap
+
+    mov qword [rl_want], 2
+    call slice_copy
+    call put_gap
+
+    mov qword [rl_want], 3
+    call slice_copy
+    call put_gap
+
+    mov qword [rl_want], 3
+    call slice_copy
+    call put_gap
+
+    pop rax
+    mov [sh_line_ptr], rax
+    mov qword [rl_pos], 0
+    call put_nl64
+    ret
+
+; rdi = 码元串，rcx = 码元数：打「[这一段]」。
+; rdi 指向 myon_line 的开头，而那块缓冲区的前两个字节是 u16 长度 —— 先跳过它，
+; 否则第一个「码元」会读成长度本身，内容整体错一格。
+put_gap:
+    mov eax, '['
+    call putc64
+    add rdi, 2
+    call put_utf16_n
+    mov eax, ']'
+    call putc64
+    ret
+
 run_remove_test:
     mov rdi, 1024
     call fs_load
@@ -23482,6 +23561,8 @@ name_savetest: dw 0x0073, 0x0061, 0x0076, 0x0065, 0x0074, 0x0065, 0x0073, 0x0074
 name_listtest: dw 0x006C, 0x0069, 0x0073, 0x0074, 0x0074, 0x0065, 0x0073, 0x0074
 name_removetest: dw 0x0072, 0x0065, 0x006D, 0x006F, 0x0076, 0x0065, 0x0074, 0x0065, 0x0073, 0x0074
 line_prog_remove: db "Yunooka: prog remove -> ", 0
+line_slice_head: db "Yunooka: slice ", 0
+slice_probe: db "filesabc", 0
 line_prog_remove_bad: db "Yunooka: prog remove missing", 13, 10, 0
 fs_docs_name: dw 0x0064, 0x006F, 0x0063, 0x0073
 fs_late_name: dw 0x006C, 0x0061, 0x0074, 0x0065, 0x002E, 0x0074, 0x0078, 0x0074, 0
