@@ -14,6 +14,10 @@ import { fileURLToPath } from "node:url";
 import { sign as edSign, hex as edHex } from "./ed25519.mjs";
 import { 解析 as 解析字形, 打包 as 打包字形 } from "./hexfont.mjs";
 import { 解析行 as 解析字形行, 反推 as 反推描述, 反推轮廓 as 反推轮廓描述 } from "./trace.mjs";
+// 裸机基础库：g++ 编、objcopy 提、重定位补，产出一段可以复制到 0x100000 直接 call 的字节。
+// 它在这里被调用而不是单独跑，是因为盘上的那一份必须与这一次 build 的代码同源 ——
+// 两份各自维护的话，「盘上跑的是哪一版」就成了一个只能靠 mtime 猜的问题。
+import { build as 建基础库 } from "./baselib.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const 建 = path.join(ROOT, "build");
@@ -316,12 +320,16 @@ const 种子偏移 = (1 + 加载器扇区 + 二段扇区数) * 512;
   }
   const 有值 = [...引].map((n) => [n, 找符号(清单, n)]).filter(([, v]) => v !== null);
   // seed_bytes 是唯一一个故意住在 64 KB 之外的：它在第二段最后四字节，读它的时候代码
-  // 临时把 ds 换成 0x2000（见 stage2.asm 里 push ds 那一段）。那靠的是一个等式 ——
-  //     0x20000 + (偏移 & 0xFFFF) == 偏移 + 0x10000
-  // 也就是「偏移落在 0x10000..0x1FFFF」。所以这一个名字不是白名单里的免检，而是一条要
-  // 核验的条件：第二段长过 128 KB 的那一刻等式就断了，那时读到的会是别的四个字节，
+  // 临时把 ds 换成 0x3000（见 stage2.asm 里 push ds 那一段）。那靠的是一个等式 ——
+  //     0x30000 + (偏移 & 0xFFFF) == 偏移 + 0x10000
+  // 也就是「偏移落在 0x20000..0x2FFFF」。所以这一个名字不是白名单里的免检，而是一条要
+  // 核验的条件：第二段长过 192 KB 的那一刻等式就断了，那时读到的会是别的四个字节，
   // 而症状是打印出一个荒唐的数。条件不成立就报错，不静默放行。
-  const 换段 = (v) => v >= 0x10000 && v < 0x20000;
+  //
+  // 这个区间随第二段长大而搬家，搬家的记录：0x10000..0x1FFFF 配 ds = 0x2000（第二段
+  // 128 KB 以内），0x20000..0x2FFFF 配 ds = 0x3000（192 KB 以内）。两处必须一起改 ——
+  // 只改这里，stage2 读的还是老段；只改 stage2，这里会把一次正确的迁移报成失效。
+  const 换段 = (v) => v >= 0x20000 && v < 0x30000;
   const 越 = 有值.filter(([n, v]) => v > 0xffff && !(n === "seed_bytes" && 换段(v)));
   const 例外坏 = 有值.filter(([n, v]) => n === "seed_bytes" && v > 0xffff && !换段(v));
   if (例外坏.length) {
@@ -2939,6 +2947,8 @@ if (落名) {
 // 清单放在这里而不是前面，是因为它直接写内容（不用 thunk）—— 外五件与各份样本到这个
 // 位置都已定义完。而它必须覆盖到链尾：上一版只到 假样本起，于是 最后一份扇区 沿着
 // 外五件 -> 签名 -> 核心清单 那条链算出 9，预读区只盖到 1033，而文件在 1048。
+const 基础库记录 = 建基础库();
+const 基础库像 = fs.readFileSync(基础库记录.image);
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -2946,6 +2956,10 @@ const 数据区清单 = [
   { 名: "repl.txt", 内容: 求值输入, 扇区: 1 },
   { 名: "math.txt", 内容: 数学输入, 扇区: 1 },
   { 名: "prog.hmtn", 内容: 程序字节 },
+  // 裸机基础库：两扇区、五百六十字节，内容是 g++ 产的目标文件里的 .text（重定位已补）。
+  // 它在盘上是一个普通文件，stage2 用 fs_lookup 找它、fs_load 读它，然后复制到
+  // 0x100000 —— 那个地址记在 tools/baselib.mjs 的 TEXT_BASE 里，两边必须是同一个数。
+  { 名: "baselib.bin", 内容: 基础库像 },
   // sub 是目录条目：占一扇区，而它的内容在下面填（条目要用 深层文件起）。
   { 名: "sub", 内容: Buffer.alloc(512), 扇区: 1 },
   { 名: "deep.txt", 内容: 深层文件, 扇区: 1 },
@@ -3073,6 +3087,7 @@ const 根目录 = Buffer.alloc(根目录扇区数 * 512);
 // 「清单里的每一份都要在根表里」的检查，它立刻抓到 edit.hmtn，也立刻误报了上面那几份 —
 // 因为那个包含关系本来就不成立。检查删掉了，留下这一句：两份清单管两件事。
 const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hmtn",
+  "baselib.bin",
   "eicar.txt", "clean.txt", "rules.txt", "plot.txt", "fake.txt",
   "claim.msg", "claim.sig", "glyphs.hmgd", "kana.txt", "edit.hmtn", "font.hmft"];
 let 根位 = 0;

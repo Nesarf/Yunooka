@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 256
+stage2_sectors equ 257
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -191,9 +191,14 @@ stage2_go:
     ; 16 位地址只取低 16 位（0x328），于是它读的是 0x10328，而不是 0x20328。
     ; 它一直是错的，只是那个地址上以前恰好躺着 40，所以数字看着对 ——
     ; 直到第二段涨到 130 扇区，0x328 处换成了别的东西，4218691752 才露出来。
-    ; 修法不是改表达式：低 16 位在 ds = 0x2000 下正好指到 0x20328。
+    ;
+    ; 段号跟着 seed_bytes 的偏移走，等式是
+    ;     段地址 + (偏移 & 0xFFFF) == 偏移 + 0x10000
+    ; 第二段长过 128 KB 时偏移进了 0x2xxxx，于是段号从 0x2000 换成 0x3000 ——
+    ; 那不是随手改的数，是让上面那个等式重新成立的那个值。它再长过 192 KB 就还要换一次，
+    ; 而 build.mjs 的「换段读法」检查会先报出来，不会静默读错四个字节。
     push ds
-    mov ax, 0x2000
+    mov ax, 0x3000
     mov ds, ax
     mov eax, [seed_bytes]
     pop ds
@@ -269,7 +274,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 61       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 63       ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1197,6 +1202,8 @@ long_entry:
     call run_remove_test
     ; 第九个函数：把一行八个字符按 3、2、3、3 分四次取，验游标真的在前进。
     call run_slice_test
+    ; 第十个：裸机基础库。C 写的代码在这个核上真的被调到 —— 装载与调用约定一起验。
+    call run_base_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
     ; 目录写满：该拒绝，而且不许吃掉邻居。排在最后，因为它会把根目录占满。
@@ -8143,6 +8150,94 @@ put_gap:
     call put_utf16_n
     mov eax, ']'
     call putc64
+    ret
+
+; ---- run_base_test：裸机基础库的第一块砖真的被调到 ----
+;
+; 五步，每一步都在串口上留一个痕迹：
+;   一、从盘上找 baselib.bin 并读进来 —— 证明「装进盘」这件事真的成立
+;   二、复制到 baselib_code_base —— 那个地址由 tools/baselib.mjs 写进 build/baselib.inc，
+;      不是手抄的。手抄的症状是「call 到一段不是函数的字节」，看起来像内核崩了
+;   三、清零 .bss 的 65552 字节 —— 不清零的话 g_used 带着上一趟的垃圾，第二趟的分配越界
+;   四、按 Windows x64 的约定调 baselib_utf8_addr：参数在 rcx/rdx，栈上留 32 字节
+;      shadow，call 之前 rsp 必须 16 字节对齐。写成 SysV 的样子（参数进 rdi/rsi）
+;      不会报错，只会给出一个错的数 —— 而错的数与对的数在串口上一样好看
+;   五、把交回的码元数与前三个码元打出来
+;
+; 为什么这一步值得一条判据：在此之前「C 写的代码能在这个核上跑」只是一句计划。
+; 而它的门槛不在那 120 行，在装载（PE/COFF 的段、重定位、.bss）与调用约定。
+base_probe_units: dq 0
+
+run_base_test:
+    mov rsi, line_base_head
+    call puts64
+
+    ; 一、找文件并读进来
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_baselib_name
+    mov r9, 11
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov r14, rsi
+
+    ; 二、复制到代码基址
+    mov rdi, baselib_code_base
+    mov rsi, r14
+    mov rcx, baselib_img_bytes
+    rep movsb
+
+    ; 三、清零 .bss
+    mov rdi, baselib_bss_base
+    mov rcx, baselib_bss_bytes
+    xor eax, eax
+    rep stosb
+
+    ; 四、调它
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 0x20
+    mov rcx, probe_abc
+    lea rdx, [base_probe_units]
+    call baselib_utf8_addr
+    mov rsp, r15
+
+    ; 五、报告
+    test rax, rax
+    jz .null
+    mov rsi, rax
+    mov rax, [base_probe_units]
+    call put_num64
+    mov eax, ' '
+    call putc64
+    movzx eax, word [rsi]
+    call put_hex64
+    mov eax, ' '
+    call putc64
+    movzx eax, word [rsi + 2]
+    call put_hex64
+    mov eax, ' '
+    call putc64
+    movzx eax, word [rsi + 4]
+    call put_hex64
+    call put_nl64
+    ret
+.missing:
+    mov rsi, line_base_missing
+    call puts64
+    call put_nl64
+    ret
+.null:
+    mov rsi, line_base_null
+    call puts64
+    call put_nl64
     ret
 
 run_remove_test:
@@ -23562,6 +23657,13 @@ name_listtest: dw 0x006C, 0x0069, 0x0073, 0x0074, 0x0074, 0x0065, 0x0073, 0x0074
 name_removetest: dw 0x0072, 0x0065, 0x006D, 0x006F, 0x0076, 0x0065, 0x0074, 0x0065, 0x0073, 0x0074
 line_prog_remove: db "Yunooka: prog remove -> ", 0
 line_slice_head: db "Yunooka: slice ", 0
+line_base_head: db "Yunooka: base ", 0
+line_base_missing: db "Yunooka: base missing", 0
+line_base_null: db "Yunooka: base null", 0
+; "baselib.bin" 十一个码元。fs_lookup 收的是码元串与长度，而它是 UTF-16。
+fs_baselib_name: dw 0x0062, 0x0061, 0x0073, 0x0065, 0x006C, 0x0069, 0x0062, 0x002E, 0x0062, 0x0069, 0x006E
+; C 那一侧要的是 UTF-8 字节，不是码元 —— 而这正好也是 baselib_utf8_to_utf16 要转的东西。
+probe_abc: db "abc", 0
 slice_probe: db "filesabc", 0
 line_prog_remove_bad: db "Yunooka: prog remove missing", 13, 10, 0
 fs_docs_name: dw 0x0064, 0x006F, 0x0063, 0x0073
@@ -24405,6 +24507,7 @@ fs_auth_path: dw 0x03B1, 0x003A, 0x002F, 0x0061, 0x0075, 0x0074, 0x0068, 0x002E,
 ; （S 的大小检查），看起来像签名坏了。
 onlysign_pubkey:
 %include "boot/pubkey.inc"
+%include "build/baselib.inc"
 sign_path: times 128 dw 0
 sign_ptr: dq 0
 sign_left: dq 0

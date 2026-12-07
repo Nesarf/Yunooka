@@ -126,6 +126,23 @@ export function build() {
     flags: FLAGS,
   };
   fs.writeFileSync(META, JSON.stringify(record, null, 2) + "\n");
+
+  /* 把这一次编译实际得到的地址交给汇编。手抄地址会在代码一变就静默错位，而错位的
+   * 症状是「call 到了一段不是函数的字节」—— 看起来像内核崩了，实际是两个数不同步。
+   * 与 pubkey.inc 是同一个理由，所以它也放在 build/ 下：产物目录不进仓库。 */
+  const INC = path.join(root, "build", "baselib.inc");
+  const hexAddr = (v) => "0x" + (v === null ? 0 : v).toString(16);
+  fs.writeFileSync(
+    INC,
+    "; 由 tools/baselib.mjs 生成 —— 不要手改，也不要提交\n"
+      + "; 这些地址来自这一次编译的实际产物，stage2 用它们 call 与清零\n"
+      + "baselib_code_base  equ " + hexAddr(TEXT_BASE) + "\n"
+      + "baselib_bss_base   equ " + hexAddr(BSS_BASE) + "\n"
+      + "baselib_bss_bytes  equ " + bssBytes + "\n"
+      + "baselib_img_bytes  equ " + image.length + "\n"
+      + "baselib_alloc_addr equ " + hexAddr(at("baselib_alloc")) + "\n"
+      + "baselib_utf8_addr  equ " + hexAddr(at("baselib_utf8_to_utf16")) + "\n",
+  );
   return record;
 }
 
