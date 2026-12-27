@@ -1,11 +1,13 @@
 # YunookA
 
-YunookA 是 HMYR 的一整套 Android 版：系统、SDK、默认软件组、默认语言、开发平台。
+YunookA 是 ynok 的子项目，git 上住在 Yunooka 仓库的 android 分支下；规划为专门运行在
+Android 上的系统，与 ynok 同步演进。它不依靠 ynok 运行，不是 ynok 的子系统。
+目前还没有内容 —— 这棵树里只有说明与规划，还没有系统本体。
 
 它不在这门语言的移植矩阵里 —— 那张表说的是「同一个系统换一个桌面宿主」。YunookA 是
-另一台机器，与 Yunooka 同级，两者共用同一个语言本体。
+专门为 Android 写的另一套系统，与 ynok 共用同一个语言本体。
 
-名字里的 A 就是 Android：Yunooka 是桌面那一套，YunookA 是 Android 那一套。
+名字里的 A 就是 Android：Yunooka 是桌面那一份，YunookA 是 Android 那一份。
 
 ## 参考系统
 
@@ -20,7 +22,8 @@ YunookA 是 HMYR 的一整套 Android 版：系统、SDK、默认软件组、默
 
 ## 它现在还没有什么
 
-一行代码都没有。这个仓库现在只有这份说明与一张目标表 —— 一间刚挂上牌子的屋子，
+还没有系统本体。树里现在只有这份说明、design/HOSTDOOR.txt 与 design/PLAN.json，
+再加一份从语言仓库借判据的 tools/borrowed-door.mjs —— 一间刚挂上牌子的屋子，
 里面还没有人住。
 
 写下来是为了让「YunookA 是什么」先有一个能被引用的地方。一个名字如果只活在对
@@ -28,12 +31,12 @@ YunookA 是 HMYR 的一整套 Android 版：系统、SDK、默认软件组、默
 
 ## 它与另外两个仓库的关系
 
-- `D:\himeyuri` —— 语言本体。语义、字节码、标准库、工具链都在那里，两个系统共用。
-- `D:\Yunooka` —— 桌面那一套。它已经有引导链、字节码机、两层文件系统，以及一条还在
-  收尾的读盘路径。
+- `D:\Yunooka` —— 所属的项目（ynok）。YunookA 是它的子项目，git 上住在它的 `android` 分支下；
+  运行上不依赖它。
+- `D:\himeyuri` —— 语言本体。语义、字节码、标准库、工具链都在那里，两边共用。
 
-三者的分工与 HMYR 的 `design/FULLSELF.txt` 第九、十节一致：语言本体不属于任何一个
-宿主，而两套系统各有自己的宿主口。
+分工与 HMYR 的 `design/FULLSELF.txt` 第九、十节一致：语言本体不属于任何一个宿主，
+ynok 与 YunookA 各有自己的宿主口。
 
 ## 安卓给的那个问题，与它的答案
 

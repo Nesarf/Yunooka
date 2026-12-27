@@ -1,17 +1,17 @@
 {
-  "title": "YunookA：HMYR 的 Android 一整套",
+  "title": "YunookA：ynok 的子项目，专门运行在 Android 上的系统",
   "sections": ["structure", "units", "status", "plan", "environment"],
   "goals": [
     {
       "id": "identity",
-      "title": "YunookA 是 HMYR 的 Android 一整套，与 Yunooka 同级",
+      "title": "YunookA 是 ynok 的子项目，规划为专门运行在 Android 上的系统（目前没有内容）",
       "scope": "project",
       "status": "active",
       "parent": null,
       "after": [],
       "verifiedBy": [],
       "touches": ["README.md"],
-      "notes": "一条项目级目标，其余几条在它下面。它不在这门语言的移植矩阵里 —— 那张表说的是「一个系统换一个桌面宿主」，而这一份是另一台机器：系统、SDK、默认软件组、默认语言、开发平台都与 Yunooka 那一套并排，共用同一个语言本体。"
+      "notes": "一条项目级目标，其余几条在它下面。用户 2026-12-28 定：YunookA 是 ynok 的子项目（git 上住在 Yunooka 仓库的 android 分支），规划为专门运行在 Android 上的系统，与 ynok 同步演进；它不依靠 ynok 运行，不是 ynok 的子系统，目前没有内容 —— 树里只有规划与借来的判据。它不在这门语言的移植矩阵里 —— 那张表说的是「同一个系统换一个桌面宿主」。"
     },
     {
       "id": "host-door",
@@ -77,8 +77,8 @@
     }
   },
   "status": {
-    "summary": "六条目标里 host-door 有答案、reference-devices 有名单，其余四条等那两条；判据三条，全借自语言仓库，实跑通过（10 + 17 + 27 项）。",
-    "asOf": "2026-12-03",
+    "summary": "六条目标里 host-door 有答案、reference-devices 有名单，其余四条等那两条；树里目前没有系统本体，只有规划与借来的判据，实跑通过（10 + 17 + 27 项）。",
+    "asOf": "2026-12-28",
     "metrics": {
       "goalsDone": 1,
       "goalsActive": 2,
