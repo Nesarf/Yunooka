@@ -812,7 +812,7 @@ Yunooka: persist survived a reboot           第二次启动
 | `task-manager` | 进程与资源计量 |
 | `browser` | 网络栈（ARP/IP/TCP）与 `system-software` 的窗口层 |
 | `self-host` | HMYR 编译器本身能在字节码里跑 |
-| `android-port` | arm64 安卓那一整套（它与 x86-64 不共享一行代码） |
+| `android-port` | ynok 的子项目：专门运行在 Android 上的系统，不依靠 ynok 运行，目前没有内容（arm64 安卓） |
 | `system-software` | 隔离要进程、中继要音频；五件里两件的砖已铺好 |
 | `homegroup` | 一个「改动已有条目」的动作（写已有文件、删除） |
 
