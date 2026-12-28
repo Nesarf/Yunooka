@@ -15101,6 +15101,16 @@ run_myon_hiren_test:
     mov rsi, line_hiren_kbd_timeout
     call puts64
 .kbd_done:
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe
+    call slice_copy
+    mov rsi, line_ly_entry_begin
+    call puts64
+    call rtc_datetime
+    call .ask_ly
+    mov rsi, line_ly_entry_end
+    call puts64
 
     mov rax, [hiren_save_line]
     mov [sh_line_ptr], rax
@@ -15141,6 +15151,14 @@ run_myon_hiren_test:
     call put_nl64
     ret
 .ask_at:
+    mov rdi, name_my_line_at
+    mov r8, 9
+    jmp .ask_five
+.ask_ly:
+    mov rdi, name_ly_line_at
+    mov r8, 9
+    jmp .ask_five
+.ask_five:
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     lea rax, [myon_line]
@@ -15166,8 +15184,6 @@ run_myon_hiren_test:
     cvtsi2sd xmm0, rax
     movq rdx, xmm0
     mov [stack_vals + 32], rdx
-    mov rdi, name_my_line_at
-    mov r8, 9
     mov r15, 1
     call find_fn_by_name
     test rax, rax
@@ -25721,6 +25737,7 @@ fs_hiren_path: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F
 name_echo: dw 0x0065, 0x0063, 0x0068, 0x006F
 name_my_line: dw 0x004D, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065
 name_my_line_at: dw 0x004D, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065, 0x0041, 0x0074
+name_ly_line_at: dw 0x004C, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065, 0x0041, 0x0074
 
 ; ---- 内置表 ------------------------------------------------------------
 ;
@@ -26458,6 +26475,8 @@ line_hiren_kbd_timeout: db "Yunooka: hiren kbd timeout", 13, 10, 0
 line_reclaim_ok: db "Yunooka: reclaim ok ", 0
 line_reclaim_fail: db "Yunooka: reclaim fail ", 0
 line_reclaim_over_ok: db "Yunooka: reclaim overwrite ok ", 0
+line_ly_entry_begin: db "Yunooka: lycoris entry begin", 13, 10, 0
+line_ly_entry_end: db "Yunooka: lycoris entry end", 13, 10, 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0

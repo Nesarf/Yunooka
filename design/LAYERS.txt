@@ -3311,7 +3311,7 @@ Lycoris 入口未接；384 是到预读区 0x40000 之前的最后一格，再�
 四、第二段实占 324 扇区、余 60（30720 字节）；run.mjs exit 0，十段块、二趟 save
     survived、HIREN删落盘 都通过；HIREN acceptance 29 passed / 10 of 10。
 
-剩余：按键事件到一行文本、Lycoris 入口、离线天气。
+剩余：按键事件到一行文本、Lycoris 入口（后已接 LY_LineAt，准入检定未建）、离线天气。
 
 按键事件到一行文本（2026-12-28，同格再续）
 ------------------------------------------
@@ -3349,4 +3349,18 @@ run_myon_hiren_test 末尾加了一段键盘探针：
 六、空间报告的「剩余」把空闲链上的扇区数进 +24 的尾部空闲（逐格走链）。第二段最终实占
     324 扇区、余 60（30720 字节）；整套 run.mjs exit 0，扇区回收判据 通过（同一格 1171）。
 
-剩余：Lycoris 入口、离线天气。
+Lycoris 输入侧行协议入口（2026-12-28，同格再续）
+------------------------------------------------
+
+一、HIREN 的 lib/myon_vm.hmoca 增 LY_LineAt(文本, 时, 年, 月, 日)：与 MY_LineAt 同形，
+    接同一个 NL_处理；包 67 函数、32640 字节（预读仍盖到第 1150）。
+二、YNOK 的 .ask_at 重构成五参数公共段 .ask_five；.ask_at 找 MY_LineAt，.ask_ly 找
+    LY_LineAt，两个名字都是 9 个码元。run_myon_hiren_test 在键盘块之后把 myon_line
+    重新设为「你好」，调 rtc_datetime 与 .ask_ly，打出 lycoris entry begin/end。
+三、run.mjs 的 hirenLy块 要求意图寒暄、人格 kohane/1、命令 greet；整套 exit 0，
+    HIREN 行协议输出含「Lycoris 入口」。HIREN acceptance 仍 29 passed / 10 of 10。
+
+边界：这一格接的是行协议入口。Lycoris 的准入检定（测试库、三态、记录与签名）仍按
+design/LYCORIS.txt 的规划未建；入口可用不等于准入实现完成。
+
+剩余：Lycoris 的准入检定、离线天气。

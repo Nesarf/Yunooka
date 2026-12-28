@@ -1632,6 +1632,7 @@ const hiren查2块 = 取hiren块("Yunooka: hiren check2 begin", "Yunooka: hiren 
 const hiren删块 = 取hiren块("Yunooka: hiren delete begin", "Yunooka: hiren delete end");
 const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren miss end");
 const hiren键块 = 取hiren块("Yunooka: hiren kbd begin", "Yunooka: hiren kbd end");
+const hirenLy块 = 取hiren块("Yunooka: lycoris entry begin", "Yunooka: lycoris entry end");
 const 回收行 = /Yunooka: reclaim (ok|fail) (\d+) (\d+)/.exec(读到);
 const 回收覆行 = /Yunooka: reclaim overwrite ok (\d+)/.exec(读到);
 const 回收成 = 回收行 !== null && 回收行[1] === "ok"
@@ -1698,9 +1699,12 @@ const hiren成 = !有hiren包 || (
   && hiren键块.includes("人格 kohane/1")
   && hiren键块.includes("命令 未登记")
   && hiren键块.includes("Kohane 这句话我还没听懂呢")
+  && hirenLy块.includes("意图 寒暄")
+  && hirenLy块.includes("人格 kohane/1")
+  && hirenLy块.includes("命令 greet")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行与文件命令十段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行、Lycoris 入口与文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }

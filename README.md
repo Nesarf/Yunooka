@@ -1740,9 +1740,10 @@ hello.txt docs cmd.txt repl.txt math.txt
 
 现在 Myon 真的能当 HIREN 的窗口：HIREN 的 lib/myon_vm.hmoca 提供一个一参入口
 MY_Line(文本)（时间是 8:00、2026-12-28，天气空、种子 1），另有
-MY_LineAt(文本, 时, 年, 月, 日) 由 YNOK 把 RTC 读数传进来；tools/myon-pack.mjs 把它
-与依赖编成 HMYRB 包（66 个函数、32527 字节）；YNOK 构建时用 --hiren 挂进盘上的
-docs/hiren.hmtn，启动测试读一条输入行、调用它、把返回的整块文本打到串口。
+MY_LineAt(文本, 时, 年, 月, 日) 由 YNOK 把 RTC 读数传进来，LY_LineAt 是 Lycoris 输入侧
+的同形入口；tools/myon-pack.mjs 把它与依赖编成 HMYRB 包（67 个函数、32640 字节）；
+YNOK 构建时用 --hiren 挂进盘上的 docs/hiren.hmtn，启动测试读一条输入行、调用它、
+把返回的整块文本打到串口。
 
 为了跑真实的 HIREN 字节码，VM 补了 HIREN 用到的十四种操作码（赋值、存、字段、大、
 假跳留、真跳留、小等、小、余、乘、不等、非、记录、组）、记录与元组值、字符串拼接、
@@ -1793,13 +1794,19 @@ read_line_keys 收一整行，把 ASCII 码元转成 UTF-16 放进 myon_line，�
 run.mjs 看到 ready 才用送一行送「hi」回车，并把 hiren kbd end 加进交互完的条件，
 于是宿主循环不会在 mbox 之后收手。判据要求键盘块里出现「line hi」与未识别/未登记。
 
+Lycoris 的输入侧行协议入口也接了：同一个 HIREN 包里的 LY_LineAt(文本, 时, 年, 月, 日)
+与 MY_LineAt 同形；YNOK 在键盘块之后用 .ask_ly 按函数名找到它，打出 lycoris entry 块；
+run.mjs 要求块里有意图寒暄、人格 kohane/1、命令 greet。Lycoris 的准入检定（测试库、
+三态、记录与签名）仍按 design/LYCORIS.txt 未建，这一格接的是入口。
+
 文件数据扇区也会回收：超级块 +32 是空闲链头；fs_write_file 先弹链，链空才从尾部取；
 覆盖写把旧扇区（≤512 字节）放回链；delete_file 把删掉的扇区放回链；save 与 delete_file
 都把超级块写回盘。run_reclaim_test 在 docs/sub 写/删/再写，再做一次覆盖，检查两次都
 回到同一格（实测 1171）；run.mjs 的「扇区回收」判据与整套 exit 0 都通过。
 
-诚实边界：天气是离线样例；Lycoris 的同一入口未接；数据写入仍以单扇区为限（编码后
-≤512 字节）；384 是到预读区 0x40000 之前的最后一格，再长要改预读区与种子的位置。
+诚实边界：天气是离线样例；Lycoris 的输入侧入口已接，但准入检定未建；数据写入仍以
+单扇区为限（编码后 ≤512 字节）；384 是到预读区 0x40000 之前的最后一格，再长要改预读区
+与种子的位置。
 
 ### 为什么当初写在盘上
 
