@@ -1756,22 +1756,27 @@ chr/ord/slice/floor 内置，并把每帧从 8 槽扩到 36 槽、帧深到 12�
 
 只读文件命令也已经接上：VM 加 read_text / file_exists / is_dir / read_dir / read_bytes /
 split，把 HIREN 的相对路径映射成 α:/（`.` 是根），并补空元组与元组拼接。探针
-「读取 docs/note.txt」「列出 docs 目录」「检查 hello.txt」分别得到读文件、列目录、测试
-三段块（内容、数量 4、字节 22）。
+「列出 docs 目录」「检查 hello.txt」分别得到列目录、测试两段块（数量 4、字节 22）；
+读文件由下一段写入的「你好」读回来验。
 
-写与删现在也接上了：write_text 包在既有 save 上，把它 1/0 的成功标志换回字符数；
-delete_file 直接指向既有 remove（1/0）。探针用 docs/sub/hiren_note.txt：写 5 字 →
-写后检查 5 字节 → 删除 → 删后再检查报路径不存在，共四段；连同宿主行、寒暄、读、列、
-检查一共九段块，run.mjs exit 0，二趟 save survived 也仍然成立。
+写与删现在也接上了，三条边界也一并补上：write_text 先把 UTF-16 内容编成 UTF-8 字节串，
+再交给 save（成功返回原字符数）；read_text 自己解 UTF-8（也认 UTF-16LE BOM），不再走 slurp
+的低字节路径；delete_file 在 fs_delete 之后把父目录页写回盘上，普通的 remove 不落盘，
+保持旧语义。覆盖写用「覆盖写 docs/sub/hiren_note.txt 好」验证：save / fs_write_file 已支持
+同名覆盖，写后检查是 3 字节，没有第二条同名条目。
 
-写路径放在 docs/sub，避开 docs，是这一格的教训：run_remove_test 先在内存里删掉
+探针链：写「你好」（2 字）→ 读回「你好」→ 覆盖写「好」（1 字）→ 检查 3 字节 → 删除 →
+再检查路径不存在；连同宿主行、寒暄、列 docs、检查 hello.txt 共十段块。run.mjs exit 0，
+二趟 save survived 与「HIREN删落盘 第二趟仍写新建并删成功」都通过。
+
+写路径放在 docs/sub，避开 docs，是上一格的教训：run_remove_test 先在内存里删掉
 docs/inner.txt，之后任何把 docs 目录页落盘的 save 都会把这次删除带到盘上，二趟的
 save survived 就找不到 inner.txt；写到 docs/sub 只落 docs/sub 的目录页，不碰 docs。
 
-诚实边界：write 只验新建；覆盖写会造出同名条目（未验）。delete_file 走 remove，只改内存、
-不落盘，重启后文件会回来。save 只把 UTF-16 码元的低字节压成文件字节，非 ASCII 内容会走样。
-slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会读错。真实时钟、按键事件到
-一行文本还没接；天气是离线样例；Lycoris 的同一入口未接。
+诚实边界：HIREN 的 save / slurp 底层内置仍按低字节与 UTF-16LE 工作，非 ASCII 的 save
+内容仍会走样；write_text / read_text 已经走 UTF-8。真实时钟、按键事件到一行文本还没接；
+天气是离线样例；Lycoris 的同一入口未接。stage2 已到 320 扇区上限，下一格若再加 VM 代码，
+要先腾地方。
 
 ### 为什么当初写在盘上
 

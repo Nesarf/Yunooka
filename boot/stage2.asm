@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 317
+stage2_sectors equ 320
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4081,12 +4081,198 @@ exec:
 .op_read_text:
     cmp r14, 2
     jne .builtin_unknown
-    call pop_val                    ; 编码（这一侧只认盘上的文本）
+    call pop_val                    ; 编码（UTF-8 由这一侧自己解）
     call pop_val                    ; 路径
+    mov rsi, rdx
+    call .make_alpha_path
+    push rbx
+    call fs_open_path
+    mov r9, rbx                     ; 字节数
+    pop rbx
+    test rax, rax
+    jz .rt_missing
+    mov rsi, [last_addr]
+    mov rax, r9
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov rdi, rax                    ; 输出串
+    cmp r9, 2
+    jb .rt_utf8
+    cmp byte [rsi], 0xFF
+    jne .rt_chk_utf8bom
+    cmp byte [rsi + 1], 0xFE
+    je .rt_utf16
+.rt_chk_utf8bom:
+    cmp r9, 3
+    jb .rt_utf8
+    cmp byte [rsi], 0xEF
+    jne .rt_utf8
+    cmp byte [rsi + 1], 0xBB
+    jne .rt_utf8
+    cmp byte [rsi + 2], 0xBF
+    jne .rt_utf8
+    add rsi, 3
+    sub r9, 3
+    jmp .rt_utf8
+.rt_utf16:
+    add rsi, 2
+    sub r9, 2
+    shr r9, 1
+    xor r8, r8
+    xor r10, r10
+.rt_u16_loop:
+    cmp r8, r9
+    jae .rt_done
+    cmp r10, 65535
+    jae .rt_done
+    mov ax, [rsi + r8 * 2]
+    mov [rdi + 2 + r10 * 2], ax
+    inc r8
+    inc r10
+    jmp .rt_u16_loop
+.rt_utf8:
+    xor r8, r8
+    xor r10, r10
+.rt_utf8_loop:
+    cmp r8, r9
+    jae .rt_done
+    cmp r10, 65535
+    jae .rt_done
+    movzx eax, byte [rsi + r8]
+    cmp eax, 0x80
+    jb .rt_ascii
+    cmp eax, 0xC2
+    jb .rt_bad
+    cmp eax, 0xDF
+    jbe .rt_two
+    cmp eax, 0xEF
+    jbe .rt_three
+    cmp eax, 0xF4
+    jbe .rt_four
+    jmp .rt_bad
+.rt_ascii:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    inc r8
+    jmp .rt_utf8_loop
+.rt_two:
+    lea rcx, [r8 + 1]
+    cmp rcx, r9
+    jae .rt_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .rt_bad
+    cmp edx, 0xC0
+    jae .rt_bad
+    and eax, 0x1F
+    shl eax, 6
+    and edx, 0x3F
+    or eax, edx
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 2
+    jmp .rt_utf8_loop
+.rt_three:
+    lea rcx, [r8 + 2]
+    cmp rcx, r9
+    jae .rt_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .rt_bad
+    cmp edx, 0xC0
+    jae .rt_bad
+    movzx ecx, byte [rsi + r8 + 2]
+    cmp ecx, 0x80
+    jb .rt_bad
+    cmp ecx, 0xC0
+    jae .rt_bad
+    and eax, 0x0F
+    shl eax, 12
+    and edx, 0x3F
+    shl edx, 6
+    or eax, edx
+    and ecx, 0x3F
+    or eax, ecx
+    cmp eax, 0x800
+    jb .rt_bad
+    cmp eax, 0xD800
+    jb .rt_three_store
+    cmp eax, 0xDFFF
+    jbe .rt_bad
+.rt_three_store:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 3
+    jmp .rt_utf8_loop
+.rt_four:
+    lea rcx, [r8 + 3]
+    cmp rcx, r9
+    jae .rt_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .rt_bad
+    cmp edx, 0xC0
+    jae .rt_bad
+    movzx ecx, byte [rsi + r8 + 2]
+    cmp ecx, 0x80
+    jb .rt_bad
+    cmp ecx, 0xC0
+    jae .rt_bad
+    movzx r11d, byte [rsi + r8 + 3]
+    cmp r11d, 0x80
+    jb .rt_bad
+    cmp r11d, 0xC0
+    jae .rt_bad
+    and eax, 0x07
+    shl eax, 18
+    and edx, 0x3F
+    shl edx, 12
+    or eax, edx
+    and ecx, 0x3F
+    shl ecx, 6
+    or eax, ecx
+    and r11d, 0x3F
+    or eax, r11d
+    cmp eax, 0x10000
+    jb .rt_bad
+    cmp eax, 0x10FFFF
+    ja .rt_bad
+    cmp r10, 65533
+    jae .rt_done
+    sub eax, 0x10000
+    mov edx, eax
+    shr edx, 10
+    add edx, 0xD800
+    mov [rdi + 2 + r10 * 2], dx
+    inc r10
+    and eax, 0x3FF
+    add eax, 0xDC00
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 4
+    jmp .rt_utf8_loop
+.rt_bad:
+    mov word [rdi + 2 + r10 * 2], 0xFFFD
+    inc r10
+    inc r8
+    jmp .rt_utf8_loop
+.rt_done:
+    mov [rdi], r10w
+    mov rdx, rdi
     mov rax, 2
     call push_val
-    mov r14, 1
-    jmp .op_slurp
+    inc rbx
+    jmp .loop
+.rt_missing:
+    mov rax, 2
+    call alloc64
+    mov word [rax], 0
+    mov rdx, rax
+    mov rax, 2
+    call push_val
+    inc rbx
+    jmp .loop
 
 .op_file_exists:
     cmp r14, 1
@@ -4438,11 +4624,120 @@ exec:
     call pop_val                    ; 内容
     mov rsi, rdx
     movzx eax, word [rsi]
-    mov [save_chars], rax
+    mov [save_chars], rax           ; 返回给 HIREN 的是原字符数
+    mov [wt_in], rsi
+    mov [wt_n], rax
+    mov rcx, rax
+    imul rcx, rcx, 3                ; 每个码元最多三个字节
+    mov rax, rcx
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [wt_out], rax
+    mov rsi, [wt_in]
+    mov rdi, [wt_out]
+    mov r9, [wt_n]
+    xor r8, r8
+    xor r10, r10
+.wt_loop:
+    cmp r8, r9
+    jae .wt_done
+    movzx eax, word [rsi + 2 + r8 * 2]
+    cmp eax, 0x80
+    jb .wt_ascii
+    cmp eax, 0x800
+    jb .wt_two
+    cmp eax, 0xD800
+    jb .wt_three
+    cmp eax, 0xDBFF
+    ja .wt_three
+    lea rcx, [r8 + 1]
+    cmp rcx, r9
+    jae .wt_three
+    movzx edx, word [rsi + 2 + rcx * 2]
+    cmp edx, 0xDC00
+    jb .wt_three
+    cmp edx, 0xDFFF
+    ja .wt_three
+    sub eax, 0xD800
+    shl eax, 10
+    sub edx, 0xDC00
+    add eax, edx
+    add eax, 0x10000
+    mov ecx, eax
+    shr ecx, 18
+    or ecx, 0xF0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 12
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 6
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    add r8, 2
+    jmp .wt_loop
+.wt_ascii:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    inc r8
+    jmp .wt_loop
+.wt_two:
+    mov ecx, eax
+    shr ecx, 6
+    or ecx, 0xC0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    inc r8
+    jmp .wt_loop
+.wt_three:
+    mov ecx, eax
+    shr ecx, 12
+    or ecx, 0xE0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 6
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    inc r8
+    jmp .wt_loop
+.wt_done:
+    mov [rdi], r10w
+    mov rdx, [wt_out]
     mov rax, 2
     call push_val
     mov qword [save_as_len], 1
     jmp .op_save
+
+.op_delete_file:
+    cmp r14, 1
+    jne .builtin_unknown
+    mov qword [remove_persist], 1
+    jmp .op_remove
 
 .op_remove:
     ; 一参：路径。回来一个数：1 删掉 / 0 没有。
@@ -4528,12 +4823,34 @@ exec:
     call fs_delete
     test rax, rax
     jz .remove_zero
+    cmp qword [remove_persist], 0
+    je .remove_ok
+    mov [last_dir_sec], r13
+    mov rdi, 1024
+    call fs_load
+    mov eax, [rsi + 16]
+    mov [last_dir_pages], rax
+    xor r9, r9
+.remove_flush:
+    cmp r9, [last_dir_pages]
+    jae .remove_ok
+    mov rdi, [last_dir_sec]
+    add rdi, r9
+    call fs_load
+    mov rdi, [last_dir_sec]
+    add rdi, r9
+    call ata_write
+    jc .remove_zero
+    inc r9
+    jmp .remove_flush
+.remove_ok:
     mov rdx, 0x3FF0000000000000     ; 1.0
     jmp .remove_put
 .remove_zero:
 .remove_fail:
     xor edx, edx
 .remove_put:
+    mov qword [remove_persist], 0
     mov rax, 1                      ; 种类：数
     call push_val
     inc rbx
@@ -14526,16 +14843,6 @@ run_myon_hiren_test:
 
     mov qword [rl_pos], 0
     mov qword [rl_want], 255
-    mov qword [sh_line_ptr], hiren_probe_read
-    call slice_copy
-    mov rsi, line_hiren_read_head
-    call puts64
-    call .ask
-    mov rsi, line_hiren_read_tail
-    call puts64
-
-    mov qword [rl_pos], 0
-    mov qword [rl_want], 255
     mov qword [sh_line_ptr], hiren_probe_list
     call slice_copy
     mov rsi, line_hiren_list_head
@@ -14562,6 +14869,26 @@ run_myon_hiren_test:
     call puts64
     call .ask
     mov rsi, line_hiren_write_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_read
+    call slice_copy
+    mov rsi, line_hiren_read_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_read_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_write2
+    call slice_copy
+    mov rsi, line_hiren_write2_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_write2_tail
     call puts64
 
     mov qword [rl_pos], 0
@@ -24982,6 +25309,10 @@ tcat_out: dq 0
 tcat_len: dq 0
 save_as_len: dq 0
 save_chars: dq 0
+remove_persist: dq 0
+wt_in: dq 0
+wt_n: dq 0
+wt_out: dq 0
 rd_list_sector: dq 0
 rd_entries: dq 0
 rd_tuple: dq 0
@@ -25276,7 +25607,7 @@ dq exec.op_str
     dq exec.op_write_text
     dq 11
     dq bi_name_delete_file
-    dq exec.op_remove
+    dq exec.op_delete_file
     dq 0
     dq 0
     dq 0
@@ -25795,6 +26126,8 @@ line_hiren_check_head: db "Yunooka: hiren check begin", 13, 10, 0
 line_hiren_check_tail: db "Yunooka: hiren check end", 13, 10, 0
 line_hiren_write_head: db "Yunooka: hiren write begin", 13, 10, 0
 line_hiren_write_tail: db "Yunooka: hiren write end", 13, 10, 0
+line_hiren_write2_head: db "Yunooka: hiren write2 begin", 13, 10, 0
+line_hiren_write2_tail: db "Yunooka: hiren write2 end", 13, 10, 0
 line_hiren_check2_head: db "Yunooka: hiren check2 begin", 13, 10, 0
 line_hiren_check2_tail: db "Yunooka: hiren check2 end", 13, 10, 0
 line_hiren_delete_head: db "Yunooka: hiren delete begin", 13, 10, 0
@@ -25807,10 +26140,11 @@ line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0
 line_hiren_noline: db "Yunooka: hiren no input line", 13, 10, 0
 line_hiren_badret: db "Yunooka: hiren result kind ", 0
 hiren_probe: db 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
-hiren_probe_read: db 0xE8, 0xAF, 0xBB, 0xE5, 0x8F, 0x96, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
+hiren_probe_read: db 0xE8, 0xAF, 0xBB, 0xE5, 0x8F, 0x96, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 hiren_probe_list: db 0xE5, 0x88, 0x97, 0xE5, 0x87, 0xBA, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x20, 0xE7, 0x9B, 0xAE, 0xE5, 0xBD, 0x95, 10, 0
 hiren_probe_check: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2E, 0x74, 0x78, 0x74, 10, 0
-hiren_probe_write: db 0xE5, 0x86, 0x99, 0xE6, 0x96, 0x87, 0xE4, 0xBB, 0xB6, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 10, 0
+hiren_probe_write: db 0xE5, 0x86, 0x99, 0xE6, 0x96, 0x87, 0xE4, 0xBB, 0xB6, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 0x20, 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
+hiren_probe_write2: db 0xE8, 0xA6, 0x86, 0xE7, 0x9B, 0x96, 0xE5, 0x86, 0x99, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 0x20, 0xE5, 0xA5, 0xBD, 10, 0
 hiren_probe_check2: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 hiren_probe_delete: db 0xE5, 0x88, 0xA0, 0xE9, 0x99, 0xA4, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 line_myon_px: db "Yunooka: myon px ", 0

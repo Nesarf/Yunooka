@@ -1619,6 +1619,7 @@ const hiren读块 = 取hiren块("Yunooka: hiren read begin", "Yunooka: hiren rea
 const hiren列块 = 取hiren块("Yunooka: hiren list begin", "Yunooka: hiren list end");
 const hiren查块 = 取hiren块("Yunooka: hiren check begin", "Yunooka: hiren check end");
 const hiren写块 = 取hiren块("Yunooka: hiren write begin", "Yunooka: hiren write end");
+const hiren写2块 = 取hiren块("Yunooka: hiren write2 begin", "Yunooka: hiren write2 end");
 const hiren查2块 = 取hiren块("Yunooka: hiren check2 begin", "Yunooka: hiren check2 end");
 const hiren删块 = 取hiren块("Yunooka: hiren delete begin", "Yunooka: hiren delete end");
 const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren miss end");
@@ -1633,9 +1634,9 @@ const hiren成 = !有hiren包 || (
   && hiren读块.includes("意图 读文件")
   && hiren读块.includes("人格 kohane/1")
   && hiren读块.includes("命令 read")
-  && hiren读块.includes("路径 docs/note.txt")
+  && hiren读块.includes("路径 docs/sub/hiren_note.txt")
   && hiren读块.includes("行数 1")
-  && hiren读块.includes("Yunooka subdirectory ok")
+  && hiren读块.includes("你好")
   && hiren列块.includes("意图 列目录")
   && hiren列块.includes("命令 list")
   && hiren列块.includes("路径 docs")
@@ -1653,10 +1654,15 @@ const hiren成 = !有hiren包 || (
   && hiren写块.includes("命令 write")
   && hiren写块.includes("路径 docs/sub/hiren_note.txt")
   && hiren写块.includes("模式 新建")
-  && hiren写块.includes("字数 5")
+  && hiren写块.includes("字数 2")
+  && hiren写2块.includes("意图 写文件")
+  && hiren写2块.includes("命令 write")
+  && hiren写2块.includes("路径 docs/sub/hiren_note.txt")
+  && hiren写2块.includes("模式 覆盖")
+  && hiren写2块.includes("字数 1")
   && hiren查2块.includes("意图 测试")
   && hiren查2块.includes("类型 文件")
-  && hiren查2块.includes("字节 5")
+  && hiren查2块.includes("字节 3")
   && hiren删块.includes("意图 删除")
   && hiren删块.includes("命令 delete")
   && hiren删块.includes("路径 docs/sub/hiren_note.txt")
@@ -1665,7 +1671,7 @@ const hiren成 = !有hiren包 || (
   && hiren缺块.includes("错误 路径不存在：docs/sub/hiren_note.txt")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄，读/列/检查/写/删 九段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄，文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }
@@ -3619,6 +3625,14 @@ const 种子同 = 留机 || (一趟种子 !== null && 二趟种子 !== null
   && 一趟种子[1] === 二趟种子[1]);
 const 存存活 = /Yunooka: save survived docs\/inner\.txt ([0-9A-F]+) (\d+)/.exec(二趟);
 const 存存活成 = 留机 || (存存活 !== null && !/^0+$/.test(存存活[1]) && Number(存存活[2]) > 0);
+const 二趟HIREN写 = /Yunooka: hiren write begin[\s\S]*?Yunooka: hiren write end/.exec(二趟);
+const 二趟HIREN删 = /Yunooka: hiren delete begin[\s\S]*?Yunooka: hiren delete end/.exec(二趟);
+const HIREN删落盘 = 留机 || !有hiren包 || (
+  二趟HIREN写 !== null && 二趟HIREN写[0].includes("模式 新建")
+  && 二趟HIREN写[0].includes("字数 2")
+  && 二趟HIREN删 !== null && 二趟HIREN删[0].includes("Kohane 删掉啦")
+  && /错误 路径不存在：docs\/sub\/hiren_note\.txt/.test(二趟)
+);
 // 声明落盘：两行读数在**不同的启动**里。
 //
 // 第一趟 claim saved（写下去并立刻读回一遍），第二趟 claim persisted（跨启动读回来）。
@@ -3843,9 +3857,12 @@ console.log("包写的东西 " + (留机 ? "(留机模式，第二趟没跑)"
   : 存存活 ? "save survived " + 存存活[1].slice(-3) + " " + 存存活[2] + " 字节" : "(第二趟没见到那一份)")
   + (存存活成 ? "  —— 上一次启动时包写的 docs/inner.txt，这一次开机还在"
     : "  —— 不对：第二趟应当报 save survived，也就是那一份真的落在盘上了"));
+if (有hiren包) console.log("HIREN删落盘 " + (留机 ? "(留机模式，第二趟没跑)"
+  : HIREN删落盘 ? "第二趟仍写新建并删成功  —— 上一趟 delete_file 的目录页真的落盘了"
+    : "  —— 不对：第二趟若报文件已存在，delete_file 就还在内存里"));
 console.log("第二趟的盘 " + (留机 ? "(留机模式，第二趟没跑)"
   : 一趟种子 && 二趟种子 ? "种子 " + 一趟种子[1] + " / " + 二趟种子[1] + " 字节" : "(没读到)")
   + (种子同 ? "  —— 两趟读到同一份 stage2，盘没有被写坏"
     : "  —— 不对：两趟读到的种子字节数不同，说明第二段在盘上被改过"));
-const 全成 = 成了 && 存活成 && 存存活成 && 种子同 && 声明存成 && 声明表成 && 字述成 && 字路成 && 曲成 && 缩放成 && 渲成 && 手成 && 文排成 && 文串成 && 求交成 && 排序成 && 填面成;
+const 全成 = 成了 && 存活成 && 存存活成 && HIREN删落盘 && 种子同 && 声明存成 && 声明表成 && 字述成 && 字路成 && 曲成 && 缩放成 && 渲成 && 手成 && 文排成 && 文串成 && 求交成 && 排序成 && 填面成;
 process.exit(全成 ? 0 : 1);

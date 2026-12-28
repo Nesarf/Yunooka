@@ -3215,9 +3215,10 @@ read / list / check 的命令行在 HIREN 侧早就有，这一格把它们的 V
       slurp / fs_open_path 的路径缓冲仍用 slurp_path。
   三、补了两个值语义：组 0（空元组）必须是零元素元组，不能写成 null，否则 HIREN 排序里的
       len(出) 会踩空；加 对两个元组做拼接，否则 新 + (项,) 会把指针当数加。
-  四、验收：探针「读取 docs/note.txt」→ 意图 读文件 / 路径 docs/note.txt / 行数 1 /
-      Yunooka subdirectory ok；「列出 docs 目录」→ 数量 4 与四条条目；「检查 hello.txt」
-      → 类型 文件 / 字节 22。run.mjs 的 hiren成 一并要求这三段块，整套 exit 0。
+  四、验收（这一轮的探针）：探针「读取 docs/note.txt」→ 意图 读文件 / 路径 docs/note.txt /
+      行数 1 / Yunooka subdirectory ok；「列出 docs 目录」→ 数量 4 与四条条目；「检查
+      hello.txt」→ 类型 文件 / 字节 22。run.mjs 的 hiren成 一并要求这三段块，整套 exit 0。
+      下一节把读探针换成「写『你好』后读回」。
 
 边界（只读这一格）：write_text / delete_file 当时还没进 VM，下一节补上；real clock、
 按键行、Lycoris 仍未接；slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会
@@ -3242,7 +3243,31 @@ write / delete 也进了 VM：
       就找不到 inner.txt。写到 docs/sub 只落 docs/sub 的目录页，不碰 docs。这是本轮
       的教训：一次内存删除会被随后同目录的 save 持久化。
 
-边界：write 只验新建；覆盖写（HIREN 的「覆盖写入」）会走 save，而 fs_write_file 只找
-空槽新建，同名的第二次会造出第二条同名条目，未验；delete_file 走 remove 只改内存、不落盘，
-重启后文件会回来；save 只压 UTF-16 码元的低字节，非 ASCII 内容会走样；slurp 仍只认
-UTF-16LE（BOM）与单字节文本，UTF-8 读取仍会错。real clock、按键行、Lycoris 未接。
+边界（写/删这一格）：write 当时只验新建；delete_file 当时走 remove 只改内存；save 只压低
+字节；slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8 读取仍会错。下一节把这几条补上。
+
+UTF-8 与落盘（2026-12-28，同格再续）
+--------------------------------
+
+一、write_text 先编 UTF-8：按内容码元数 n 分配 6n+2 的堆串，逐个 UTF-16 码元输出 1/2/3
+    字节，遇到代理对合成 4 字节；输出的是「每码元一个字节」的 HMYR 串，交给既有 save
+    压成文件字节。save_chars 保留原字符数（HIREN 要的 字数），save_as_len 让 .op_save
+    在成功时把它交回。于是 HIREN 写「你好」得 字数 2、盘上 6 字节；ASCII 路径不变。
+二、read_text 不再转给 slurp：fs_open_path 拿到原始字节后，FF FE 按 UTF-16LE 码元复制，
+    EF BB BF 跳过 UTF-8 BOM，其余按 UTF-8 解成 UTF-16（1 到 4 字节，非法字节交 U+FFFD），
+    堆上分配输出，长度上限 65535 码元。它不再受 slurp 的 255 码元缓冲限制。
+三、delete_file 新处理函数先置 remove_persist，再进 .op_remove；fs_delete 成功后若标志
+    在，就把父目录页写回盘上（页数取超级块 [+16] 的 32 位值），清标志后返回 1/0。
+    remove 不置标志，仍然只改内存 —— run_remove_test 需要它保持这个语义。
+    教训：页数必须 mov eax,[rsi+16]，不能用 64 位读；后者把相邻字段带上，页数变成巨大数，
+    删除时输出停在 hiren delete begin。
+四、覆盖写：fs_write_file 早已按同名覆盖（不新增条目、只改扇区与字节数），所以 write_text
+    经 save 就能覆盖；用「覆盖写 docs/sub/hiren_note.txt 好」验证，检查块为 3 字节。
+五、探针链共十段：宿主行、寒暄、列 docs、检查 hello.txt、写「你好」、读回「你好」、
+    覆盖写「好」、检查 3 字节、删除、删后检查路径不存在。run.mjs 的 HIREN 判据要求十段，
+    并新增第二趟 HIREN删落盘：第二趟 HIREN 写块仍是「模式 新建」且删除成功，证明上一趟
+    delete_file 的目录页落了盘。二趟 save survived 也仍通过。
+
+边界：save / slurp 两个底层内置仍按低字节与 UTF-16LE 工作（HIREN write_text/read_text 已
+走 UTF-8）；文件数据扇区覆写/删除后不回收；stage2 到 320 扇区上限、0 余量；real clock、
+按键行、Lycoris 未接。
