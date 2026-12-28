@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 257
+stage2_sectors equ 258
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -840,6 +840,9 @@ long_entry:
     call puts64
     call put_num64
     call put_nl64
+
+    ; C 基础库的宿主函数表：两格函数指针，读文件与退出。C 侧按固定地址读它。
+    call base_host_init
 
     ; 没有种子就不读它的头。否则从零里会读出一个「版本 0、0 个函数」，而第一条指令
     ; 那个 0 还会被翻成「加」—— 垃圾被翻译成漂亮数字，看起来像真读懂了。
@@ -8079,6 +8082,10 @@ idt_common:
     mov rax, r14
     call put_hex64
     call put_nl64
+    ; 只有 run_trap_test 的故意 ud2 会挂上 base exit 探针；真异常照旧直接停。
+    cmp qword [trap_exit_probe], 0
+    je .hang
+    call run_base_exit_test
 .hang:
     cli
     hlt
@@ -8228,6 +8235,60 @@ run_base_test:
     movzx eax, word [rsi + 4]
     call put_hex64
     call put_nl64
+
+    ; 六、read_file：路径交给 C，C 转 UTF-16 后经宿主表走 fs_lookup/fs_load
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 0x20
+    mov rcx, base_probe_path_note
+    lea rdx, [base_probe_len]
+    call baselib_read_addr
+    mov rsp, r15
+    mov [base_probe_ptr], rax
+    test rax, rax
+    jz .read_bad
+    mov rsi, line_base_read
+    call puts64
+    mov rax, [base_probe_len]
+    call put_num64
+    mov eax, ' '
+    call putc64
+    mov rsi, [base_probe_ptr]
+    movzx eax, byte [rsi]
+    call put_hex64
+    mov eax, ' '
+    call putc64
+    mov rsi, [base_probe_ptr]
+    movzx eax, byte [rsi + 1]
+    call put_hex64
+    mov eax, ' '
+    call putc64
+    mov rsi, [base_probe_ptr]
+    movzx eax, byte [rsi + 2]
+    call put_hex64
+    call put_nl64
+
+    ; 七、读不到：交回 NULL，*n 从 9 被拨成 0（起点不是 0，防止「本来就 0」假绿）
+    mov qword [base_probe_len], 9
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 0x20
+    mov rcx, base_probe_path_missing
+    lea rdx, [base_probe_len]
+    call baselib_read_addr
+    mov rsp, r15
+    test rax, rax
+    jnz .read_bad
+    cmp qword [base_probe_len], 0
+    jne .read_bad
+    mov rsi, line_base_miss
+    call puts64
+    call put_nl64
+    ret
+.read_bad:
+    mov rsi, line_base_read_bad
+    call puts64
+    call put_nl64
     ret
 .missing:
     mov rsi, line_base_missing
@@ -8236,6 +8297,73 @@ run_base_test:
     ret
 .null:
     mov rsi, line_base_null
+    call puts64
+    call put_nl64
+    ret
+
+; ---- 宿主函数表：C 基础库的 read_file 与 exit ----
+;
+; 表在固定地址 baselib_host_table（tools/baselib.mjs 同时写进 C 的编译参数与 baselib.inc）。
+; C 按 Windows x64 约定通过表里的指针调回来，所以两个包装都按同一约定：
+;   参数 rcx/rdx/r8，caller 已留 32 字节 shadow，rsp 进来时是 8 mod 16。
+; base_host_read_file 用 rdi 接 UTF-16 路径去调 fs_open_path（fs_lookup/fs_load 就在它里面），
+; 再把 last_addr 与 rbx（字节数）抄进 C 给的两个格子。
+base_host_init:
+    mov qword [baselib_host_table], base_host_read_file
+    mov qword [baselib_host_table + 8], base_host_exit
+    ret
+
+base_host_read_file:
+    push rbx
+    push rdi
+    push rsi
+    push r14
+    push r15
+    push rdx
+    push r8
+    mov rdi, rcx
+    call fs_open_path
+    pop r8
+    pop rdx
+    test eax, eax
+    jz .miss
+    mov rsi, [last_addr]
+    mov [rdx], rsi
+    mov [r8], rbx
+    mov eax, 1
+    jmp .done
+.miss:
+    xor eax, eax
+.done:
+    pop r15
+    pop r14
+    pop rsi
+    pop rdi
+    pop rbx
+    ret
+
+; 退出：没有进程可回，所以是「码写出去，机器停下」。这就是设计里那句「停在那里」。
+base_host_exit:
+    mov eax, ecx
+    push rax
+    mov rsi, line_base_exit
+    call puts64
+    pop rax
+    call put_num64
+    call put_nl64
+.halt:
+    cli
+    hlt
+    jmp .halt
+
+run_base_exit_test:
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 0x20
+    mov ecx, 7
+    call baselib_exit_addr
+    mov rsp, r15
+    mov rsi, line_base_exit_ret
     call puts64
     call put_nl64
     ret
@@ -8587,6 +8715,8 @@ run_docs_after_full:
     ret
 
 run_trap_test:
+    ; 这一条故意的 ud2 之后接上 base exit 探针：两个「停机」的判据共享最后一个停机。
+    mov qword [trap_exit_probe], 1
     mov rsi, line_trap_before
     call puts64
     ud2
@@ -23660,6 +23790,17 @@ line_slice_head: db "Yunooka: slice ", 0
 line_base_head: db "Yunooka: base ", 0
 line_base_missing: db "Yunooka: base missing", 0
 line_base_null: db "Yunooka: base null", 0
+line_base_read: db "Yunooka: base read ", 0
+line_base_miss: db "Yunooka: base miss", 0
+line_base_read_bad: db "Yunooka: base read bad", 0
+line_base_exit: db "Yunooka: base exit ", 0
+line_base_exit_ret: db "Yunooka: base exit returned", 0
+base_probe_path_note: db 0xCE, 0xB1, ":/docs/note.txt", 0
+base_probe_path_missing: db 0xCE, 0xB1, ":/nope.txt", 0
+base_probe_len: dq 0
+base_probe_ptr: dq 0
+; 只在故意 ud2 的陷阱判据里置 1：异常处理者打印完之后接着做 base exit 探针。
+trap_exit_probe: dq 0
 ; "baselib.bin" 十一个码元。fs_lookup 收的是码元串与长度，而它是 UTF-16。
 fs_baselib_name: dw 0x0062, 0x0061, 0x0073, 0x0065, 0x006C, 0x0069, 0x0062, 0x002E, 0x0062, 0x0069, 0x006E
 ; C 那一侧要的是 UTF-8 字节，不是码元 —— 而这正好也是 baselib_utf8_to_utf16 要转的东西。

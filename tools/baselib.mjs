@@ -27,6 +27,9 @@ const root = path.resolve(here, "..");
 
 export const TEXT_BASE = 0x100000;
 export const BSS_BASE = 0x100400;
+/* 宿主函数表：两个绝对地址，stage2 在 base_host_init 里写进来，C 侧按固定地址读。
+ * 放在 .bss（到 0x110410）之后、heap（0x400000）之前，不压任何一段。 */
+export const HOST_TABLE = 0x120000;
 
 const SRC = path.join(root, "base", "baselib_bare.cpp");
 const OBJ = path.join(root, "build", "baselib_bare.o");
@@ -44,6 +47,8 @@ const FLAGS = [
   "-fno-pic",
   "-m64",
   "-O2",
+  "-fno-builtin",
+  "-DBASELIB_HOST_TABLE=0x" + HOST_TABLE.toString(16),
   "-c",
 ];
 
@@ -122,7 +127,13 @@ export function build() {
     bytes: image.length,
     sectors: Math.ceil(image.length / 512),
     patched: relocs.length,
-    entry: { baselib_alloc: at("baselib_alloc"), baselib_utf8_to_utf16: at("baselib_utf8_to_utf16") },
+    hostTable: HOST_TABLE,
+    entry: {
+      baselib_alloc: at("baselib_alloc"),
+      baselib_utf8_to_utf16: at("baselib_utf8_to_utf16"),
+      baselib_read_file: at("baselib_read_file"),
+      baselib_exit: at("baselib_exit"),
+    },
     flags: FLAGS,
   };
   fs.writeFileSync(META, JSON.stringify(record, null, 2) + "\n");
@@ -141,7 +152,10 @@ export function build() {
       + "baselib_bss_bytes  equ " + bssBytes + "\n"
       + "baselib_img_bytes  equ " + image.length + "\n"
       + "baselib_alloc_addr equ " + hexAddr(at("baselib_alloc")) + "\n"
-      + "baselib_utf8_addr  equ " + hexAddr(at("baselib_utf8_to_utf16")) + "\n",
+      + "baselib_utf8_addr  equ " + hexAddr(at("baselib_utf8_to_utf16")) + "\n"
+      + "baselib_host_table equ " + hexAddr(HOST_TABLE) + "\n"
+      + "baselib_read_addr  equ " + hexAddr(at("baselib_read_file")) + "\n"
+      + "baselib_exit_addr  equ " + hexAddr(at("baselib_exit")) + "\n",
   );
   return record;
 }
@@ -155,5 +169,8 @@ if (isMain) {
     + "，.bss " + r.bssBytes + " 字节");
   const hex = (v) => (v === null ? "(没找到)" : "0x" + v.toString(16));
   console.log("入口      baselib_alloc " + hex(r.entry.baselib_alloc)
-    + "   baselib_utf8_to_utf16 " + hex(r.entry.baselib_utf8_to_utf16));
+    + "   baselib_utf8_to_utf16 " + hex(r.entry.baselib_utf8_to_utf16)
+    + "   baselib_read_file " + hex(r.entry.baselib_read_file)
+    + "   baselib_exit " + hex(r.entry.baselib_exit));
+  console.log("宿主表    0x" + r.hostTable.toString(16));
 }

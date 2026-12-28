@@ -1,8 +1,9 @@
-/* 基础库在裸机上的第一块砖：分配与串。
+/* 基础库在裸机上：分配、串、读文件、退出 —— 四样齐了。
  *
- * 形状照 himeyuri/baselib/baselib.h —— 四样里的两样。另外两样（文件读写、退出）
- * 要等 stage2 开一个口，而这一块刻意不碰它们：不碰文件，编出来就没有外部符号，
- * 于是这一份字节能直接装进盘、被一个 builtin 调到。这是刻意的取舍，不是遗漏。
+ * 形状照 himeyuri/baselib/baselib.h。后两样不直接碰文件系统：stage2 在固定地址
+ * （BASELIB_HOST_TABLE，由 tools/baselib.mjs 同时给 C 与汇编）放一张两格的宿主表，
+ * 读文件与退出走函数指针。C 这一侧仍按 Windows x64 约定由编译器生成调用（rcx/rdx/r8
+ * 与 shadow space），宿主表里的汇编包装按同一约定收。
  *
  * 为什么用 .cpp 而不用 .c：LANGS.txt 第三节说这一层用 C++ 写，而这一份只用
  * extern "C" 与最基本的 C++ 设施（constexpr、alignas、nullptr），不引 libstdc++ ——
@@ -115,6 +116,48 @@ uint16_t *baselib_utf8_to_utf16(const char *s, size_t *units) {
   out[k] = 0;
   if (units != nullptr) *units = k;
   return out;
+}
+
+#ifndef BASELIB_HOST_TABLE
+#error "BASELIB_HOST_TABLE 没定义：它由 tools/baselib.mjs 写进编译参数，与 baselib.inc 同源"
+#endif
+
+struct HostTable {
+  int (*read_file)(const uint16_t *path, uint8_t **out, size_t *out_len);
+  void (*exit)(int code);
+};
+
+HostTable *host_table() {
+  return reinterpret_cast<HostTable *>(static_cast<uintptr_t>(BASELIB_HOST_TABLE));
+}
+
+/* 读一份文件。path 是 UTF-8 的平台路径（在 Yunooka 上形如 α:/note.txt）；
+ * 先转 UTF-16 交给宿主的 fs_open_path，再把预读区里的字节抄到自己的 arena ——
+ * 预读区会被下一次读盘覆盖，交回给调用者的必须是自己的一份。读不到时 NULL 且 *n=0；
+ * 空文件给非 NULL 与 *n=0，两件事从这里就分得开。 */
+uint8_t *baselib_read_file(const char *path, size_t *n) {
+  if (n != nullptr) *n = 0;
+  if (path == nullptr) return nullptr;
+  HostTable *host = host_table();
+  if (host->read_file == nullptr) return nullptr;
+  uint16_t *wide = baselib_utf8_to_utf16(path, nullptr);
+  if (wide == nullptr) return nullptr;
+  uint8_t *src = nullptr;
+  size_t len = 0;
+  if (!host->read_file(wide, &src, &len)) return nullptr;
+  uint8_t *buf = static_cast<uint8_t *>(baselib_alloc(len ? len : 1));
+  if (buf == nullptr) return nullptr;
+  for (size_t i = 0; i < len; i += 1) buf[i] = src[i];
+  if (n != nullptr) *n = len;
+  return buf;
+}
+
+/* 退出：把码交给宿主。机器上没有一个「进程」可回，宿主打印一行然后停机。 */
+void baselib_exit(int code) {
+  HostTable *host = host_table();
+  if (host->exit != nullptr) host->exit(code);
+  for (;;) {
+  }
 }
 
 }  // extern "C"

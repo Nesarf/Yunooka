@@ -24,27 +24,28 @@
   出来是因为上一版栽在这里 —— 它用 Get-Content 与 Measure-Object 数的，与这一
   份在同样的文件上给出不同的数，而 design/*.txt 那一项因此少了将近三成。
 
-    NASM（.asm/.inc）   4 个文件   24,962 行
-      boot/stage2.asm     1         24,141     保护模式里的一切
-      boot/loader.asm     1            173     二阶段装载
+    NASM（.asm/.inc）   4 个文件   25,945 行
+      boot/stage2.asm     1         25,611     保护模式里的一切
+      boot/loader.asm     1            195     二阶段装载
       boot/boot.asm       1            132     512 字节的那一扇门
       boot/pubkey.inc     1              7     公钥常量
 
-    JS（.mjs）         13 个文件    8,708 行
-      tools/run.mjs       1                     判据引擎（159 条）
+    JS（.mjs）         13 个文件    8,812 行
+      tools/run.mjs       1                     判据引擎（162 条）
       tools/build.mjs     1                     种子生成器
       其余 11 个                                 audit、scan-local、trace、langs、
                                                 ed25519、hexfont、genconst、baselib
                                                 （最后一个不是判据，是组装器）
 
-    design/*.txt       29 个文件   10,797 行    另有 LAYERS.txt 十九万字节、
+    design/*.txt       29 个文件   10,821 行    另有 LAYERS.txt 十九万字节、
                                                STATUS.txt 十三万字节、
                                                PLAN.json 三十一万字节
 
-    中重量级（.c/.cpp/.cc/.cxx/.h/.hpp/.rs/.java/.cs）   1 个文件    120 行
-      base/baselib_bare.cpp  1    120          分配与 UTF-16 串；不碰文件，所以零外部符号
-      这一格 2026-12-06 之前是 0，而那一刻起它不再是「起点」而是「事实」：
-      第一块砖只做四样里的两样，另外两样（文件读写、退出）要等 stage2 开一个口。
+    中重量级（.c/.cpp/.cc/.cxx/.h/.hpp/.rs/.java/.cs）   1 个文件    163 行
+      base/baselib_bare.cpp  1    163          分配、UTF-16 串、read_file、exit
+      这一格 2026-12-06 之前是 0。2026-12-28 四样齐了：后两样走一张固定地址的
+      宿主函数表（0x120000），由 stage2 的 base_host_init 写进两个指针：
+      read_file 经 fs_open_path（里面的 fs_lookup / fs_load），exit 打印码后停机。
       登记在下面「中重量级的分工表」那一节。
 
   这份账的形状与 hmyr 正相反：那边的核心语义压在 JS 里，这边的核心压汇编里；
@@ -93,7 +94,7 @@
   的账。这一条写在这里，是因为一个「全仓扫描」最容易被这种嵌进来的仓库骗到。
 
     路径                    层      它替什么                    判据在哪
-    base/baselib_bare.cpp   底座    分配与 UTF-16 串（四样里的前两样）   tools/run.mjs 的「基础库」那一条
+    base/baselib_bare.cpp   底座    分配、UTF-16 串、read_file、exit（四样齐）  tools/run.mjs 的「基础库」「基础读」「基础缺」「基础退」四条
 
   第一格是 2026-12-06 来的。它之前那张表里只有一个全角空格占位 —— 占位不以四个
   空格加路径开头，所以解析器不会把它当成一格。空表也判：两向对账在「空表 + 零
@@ -102,11 +103,13 @@
   .cpp 的那一刻，「盘上有、表上没有」与「主张二：boot/ 下只有专门类」两条同时红，
   第二处红说明文件放错了目录，所以有了 base/。
 
-  第四格原先写着「判定未立」，现在它指着 tools/run.mjs 里那一条。判据读的是串口上
-  「Yunooka: base 3 0061 0062 0063」这一行，三个码元一起读 —— 所以段与重定位补错、
-  .bss 没清零、约定写成 SysV（参数进 rdi/rsi 而不是 rcx/rdx），三种错各自给出不同的
-  形状，而它们都不会自己报错。tools/baselib.mjs 仍然是组装器（编、提、补三条腿），
-  它把 TEXT_BASE 与入口地址写进 build/baselib.inc，stage2 那边照着 call ——
+  第四格原先写着「判定未立」，现在它指着 tools/run.mjs 里那四条。判据读串口上
+  「Yunooka: base 3 0061 0062 0063」「base read 24 ... 0059 0075 006E」「base miss」
+  与「base exit 7」：三个码元一起读，所以段与重定位补错、.bss 没清零、约定写成
+  SysV（参数进 rdi/rsi 而不是 rcx/rdx）各自给出不同的形状。read 读 docs/note.txt
+  （24 字节）；miss 把 *n 先放 9 再要求拨回 0；exit 放在故意 ud2 的异常行之后，
+  经 C 的 baselib_exit 调回宿主表，打印退出码后停机。tools/baselib.mjs 仍是组装器，
+  它把 TEXT_BASE、HOST_TABLE 与四个入口写进 build/baselib.inc，stage2 照着 call ——
   地址不手抄，这是「段补错」与「地址不同步」分得开的前提。
 
 三层在这里的落点
@@ -126,14 +129,15 @@
 
   二、轻量级 —— 已经就位，而且位置正确
 
-    tools/ 的十一个 .mjs 全部跑在开发机上，不进发行产物、不进种子、不随系统
+    tools/ 的十三个 .mjs 全部跑在开发机上，不进发行产物、不进种子、不随系统
     分发。它们的活是「让判据跑起来」：生成种子字节码、读串口输出、对账、
     看磁盘。按 hmyr 那份的分层标准，这一格没有一处越界。
 
-  三、中重量级 —— 空的，而现在知道第一件该放什么
+  三、中重量级 —— 第一块砖已放，第一道接口口子也开了
 
-    这个工程里没有一行 C、C++、Rust、Java 或 C#。而 2026-11-17 用户点下了
-    这一格的第一件东西：一个给 HMYR 自建用的基础库，用 C++ 写。
+    2026-12-06 之前这个工程里没有一行 C、C++、Rust、Java 或 C#；现在 base/ 下
+    有一份 C++ 基础库。2026-11-17 用户点下了这一格的第一件东西：一个给 HMYR
+    自建用的基础库，用 C++ 写。
 
     它的位置在 design/LAYERS.txt 与 design/NAMES.txt 那两份清单里 —— PLAN 的
     system-software 那一条列了六件（Ichiwatashi、Nanodesu、Torikago、
@@ -156,6 +160,13 @@
     vm/hmyr.c 的平台口，C 与 C++ 链在一起，探针跑出答案。所以这一侧不用再定
     形状，照接即可；这一侧要写的是「那四样在裸机上、在 stage2 旁边怎么落地」，
     那才是这里独有的问题。
+
+    2026-12-28：裸机这一侧四样齐了。stage2 在 0x120000 放了一张两格的宿主表
+    （base_host_init 写入 base_host_read_file 与 base_host_exit），C 侧按
+    Windows x64 约定经表调回；read_file 转 UTF-16 后走 fs_open_path（fs_lookup /
+    fs_load），exit 把码打到串口然后停机。入口地址由 tools/baselib.mjs 写进
+    build/baselib.inc，与 C 的编译参数同源。这不是把 stage2 换掉 —— 只是拆出了
+    第一道口子，中重量级那第二份实现仍空着（langs 那一条照旧 open）。
 
 唯一可迁的那一段：stage2
 --------------------------------------------------------------------
