@@ -1754,8 +1754,14 @@ chr/ord/slice/floor 内置，并把每帧从 8 槽扩到 36 槽、帧深到 12�
     node tools/build.mjs --seed D:\himeyuri\bootstrap\pack.hmtn --hiren D:\Hiou Rengo\build\myon_vm.hmtn
     node tools/run.mjs
 
-诚实边界：时钟是钉住的，按键事件到一行文本还没有接，file 类命令落到客人盘的路径语义
-还没有定，天气是离线样例；Lycoris 的同一入口未接。
+只读文件命令也已经接上：VM 加 read_text / file_exists / is_dir / read_dir / read_bytes /
+split，把 HIREN 的相对路径映射成 α:/（`.` 是根），并补空元组与元组拼接。探针
+「读取 docs/note.txt」「列出 docs 目录」「检查 hello.txt」分别得到读文件、列目录、测试
+三段块（内容、数量 4、字节 22）；整套 run.mjs exit 0。
+
+诚实边界：时钟是钉住的，按键事件到一行文本还没有接，write / delete 的 file 命令还没接
+（文件写入与删除留在下一格），天气是离线样例；Lycoris 的同一入口未接。另外 slurp 只认
+UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会读错。
 
 ### 为什么当初写在盘上
 

@@ -1615,6 +1615,9 @@ const 取hiren块 = (头, 尾) => {
 };
 const hiren宿主块 = 取hiren块("Yunooka: hiren host begin", "Yunooka: hiren host end");
 const hiren探针块 = 取hiren块("Yunooka: hiren probe begin", "Yunooka: hiren probe end");
+const hiren读块 = 取hiren块("Yunooka: hiren read begin", "Yunooka: hiren read end");
+const hiren列块 = 取hiren块("Yunooka: hiren list begin", "Yunooka: hiren list end");
+const hiren查块 = 取hiren块("Yunooka: hiren check begin", "Yunooka: hiren check end");
 const hiren成 = !有hiren包 || (
   hiren宿主块.includes("意图 未识别")
   && hiren宿主块.includes("人格 kohane/1")
@@ -1623,9 +1626,28 @@ const hiren成 = !有hiren包 || (
   && hiren探针块.includes("意图 寒暄")
   && hiren探针块.includes("人格 kohane/1")
   && hiren探针块.includes("命令 greet")
+  && hiren读块.includes("意图 读文件")
+  && hiren读块.includes("人格 kohane/1")
+  && hiren读块.includes("命令 read")
+  && hiren读块.includes("路径 docs/note.txt")
+  && hiren读块.includes("行数 1")
+  && hiren读块.includes("Yunooka subdirectory ok")
+  && hiren列块.includes("意图 列目录")
+  && hiren列块.includes("命令 list")
+  && hiren列块.includes("路径 docs")
+  && hiren列块.includes("数量 4")
+  && hiren列块.includes("条目 hiren.hmtn 文件")
+  && hiren列块.includes("条目 myon.hmtn 文件")
+  && hiren列块.includes("条目 note.txt 文件")
+  && hiren列块.includes("条目 sub 目录")
+  && hiren查块.includes("意图 测试")
+  && hiren查块.includes("命令 test")
+  && hiren查块.includes("路径 hello.txt")
+  && hiren查块.includes("类型 文件")
+  && hiren查块.includes("字节 22")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄，read/list/check 三段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }

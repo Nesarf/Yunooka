@@ -3199,3 +3199,26 @@ rcx；改用 r14d 之后，find_fn_by_name 又用 r8 存名字长度 —— 所�
 read_dir / write_text / delete_file 等还没进 VM 的内置表）、Lycoris 的同一入口；
 天气仍是离线样例。判据目前覆盖寒暄与未识别路径，文件命令的 VM 路径等那棵树定下来
 再做。
+
+只读文件命令（2026-12-28，同格续）
+--------------------------------
+
+read / list / check 的命令行在 HIREN 侧早就有，这一格把它们的 VM 内置补齐：
+
+  一、read_text（两参数：路径、编码；编码先忽略）、file_exists、is_dir、read_dir、
+      read_bytes、split。read_text 把路径交回既有 slurp；file_exists / is_dir 走
+      fs_stat_path，is_dir 按 stat_type & 0x3F == 1 判断（目录条目的只读位会把 raw
+      值抬成 0x41，不能直接与 1 比）；read_dir 走 fs_open_path → fs_load，把目录条目
+      直接枚举成字符串元组；read_bytes 用 fs_open_path 的 last_addr 与字节数，把每个
+      字节做成数字元组成 HMYR 的元组；split 以单字符分隔（HIREN 只传换行）切成元组。
+  二、路径映射：make_alpha_path 把 HIREN 的相对路径接上 α:/；单独的 `.` 映射到根。
+      slurp / fs_open_path 的路径缓冲仍用 slurp_path。
+  三、补了两个值语义：组 0（空元组）必须是零元素元组而不是 null，否则 HIREN 排序里的
+      len(出) 会踩空；加 对两个元组做拼接，否则 新 + (项,) 会把指针当数加。
+  四、验收：探针「读取 docs/note.txt」→ 意图 读文件 / 路径 docs/note.txt / 行数 1 /
+      Yunooka subdirectory ok；「列出 docs 目录」→ 数量 4 与四条条目；「检查 hello.txt」
+      → 类型 文件 / 字节 22。run.mjs 的 hiren成 一并要求这三段块，整套 exit 0。
+
+边界：write_text / delete_file 还没进 VM（所以 write / delete 两条命令未验）；
+real clock、按键行、Lycoris 仍未接；slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8
+文本在 VM 里仍会读错，read_text 的编码参数目前被忽略。

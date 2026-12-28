@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 311
+stage2_sectors equ 315
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4078,6 +4078,312 @@ exec:
     inc rbx
     jmp .loop
 
+.op_read_text:
+    cmp r14, 2
+    jne .builtin_unknown
+    call pop_val                    ; 编码（这一侧只认盘上的文本）
+    call pop_val                    ; 路径
+    mov rax, 2
+    call push_val
+    mov r14, 1
+    jmp .op_slurp
+
+.op_file_exists:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    call .make_alpha_path
+    push rbx
+    call fs_stat_path
+    pop rbx
+    movzx rdx, al
+    mov rax, 3
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_is_dir:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    call .make_alpha_path
+    push rbx
+    call fs_stat_path
+    pop rbx
+    xor edx, edx
+    test rax, rax
+    jz .hid_push
+    mov rax, [stat_type]
+    and eax, 0x3F
+    cmp rax, 1
+    sete dl
+.hid_push:
+    mov rax, 3
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 相对路径（HIREN 的当前目录语义）→ α:/ 前缀路径，缓冲用 slurp_path。
+; rsi = HMYR 串指针；出 rdi = slurp_path。单独的 . 是根。
+.make_alpha_path:
+    lea rdi, [slurp_path]
+    mov word [rdi], 0x03B1
+    mov word [rdi + 2], 0x003A
+    mov word [rdi + 4], 0x002F
+    movzx ecx, word [rsi]
+    xor r8, r8
+    cmp rcx, 1
+    jne .hap_copy
+    cmp word [rsi + 2], 0x002E
+    je .hap_end
+.hap_copy:
+    cmp r8, rcx
+    jae .hap_end
+    mov ax, [rsi + 2 + r8 * 2]
+    mov [rdi + 6 + r8 * 2], ax
+    inc r8
+    jmp .hap_copy
+.hap_end:
+    mov word [rdi + 6 + r8 * 2], 0
+    ret
+
+.op_split:
+    cmp r14, 2
+    jne .builtin_unknown
+    call pop_val                    ; 分隔符
+    mov rsi, rdx
+    movzx eax, word [rsi]
+    test eax, eax
+    jz .builtin_unknown
+    movzx ecx, word [rsi + 2]
+    mov [split_ch], rcx
+    call pop_val                    ; 原串
+    mov [split_src], rdx
+    mov rsi, rdx
+    movzx eax, word [rsi]
+    mov [split_len], rax
+    mov qword [split_count], 1
+    xor r8, r8
+.hsp_count:
+    cmp r8, [split_len]
+    jae .hsp_count_done
+    mov ax, [rsi + 2 + r8 * 2]
+    movzx ecx, word [split_ch]
+    cmp ax, cx
+    jne .hsp_count_next
+    inc qword [split_count]
+.hsp_count_next:
+    inc r8
+    jmp .hsp_count
+.hsp_count_done:
+    mov rax, [split_count]
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov [split_tuple], rax
+    mov rcx, [split_count]
+    mov [rax], rcx
+    mov qword [split_i], 0
+    mov qword [split_seg_start], 0
+    mov qword [split_seg_idx], 0
+.hsp_seg_loop:
+    mov r8, [split_i]
+    cmp r8, [split_len]
+    jae .hsp_end_segment
+    mov rsi, [split_src]
+    mov ax, [rsi + 2 + r8 * 2]
+    movzx ecx, word [split_ch]
+    cmp ax, cx
+    jne .hsp_advance
+    jmp .hsp_make_segment
+.hsp_advance:
+    inc qword [split_i]
+    jmp .hsp_seg_loop
+.hsp_end_segment:
+    mov r8, [split_len]
+    mov [split_i], r8
+.hsp_make_segment:
+    mov r8, [split_i]
+    mov r9, [split_seg_start]
+    mov rcx, r8
+    sub rcx, r9
+    mov [split_seglen], rcx
+    mov rax, rcx
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [split_str], rax
+    mov rcx, [split_seglen]
+    mov [rax], cx
+    mov rsi, [split_src]
+    mov rdi, [split_str]
+    mov r10, [split_seg_start]
+    xor r8, r8
+.hsp_copy:
+    cmp r8, [split_seglen]
+    jae .hsp_copy_done
+    mov r11, r10
+    add r11, r8
+    mov ax, [rsi + 2 + r11 * 2]
+    mov [rdi + 2 + r8 * 2], ax
+    inc r8
+    jmp .hsp_copy
+.hsp_copy_done:
+    mov rax, [split_tuple]
+    mov rdx, [split_seg_idx]
+    shl rdx, 4
+    lea r11, [rax + 8 + rdx]
+    mov qword [r11], 2
+    mov rcx, [split_str]
+    mov [r11 + 8], rcx
+    mov r8, [split_i]
+    cmp r8, [split_len]
+    jae .hsp_done
+    inc r8
+    mov [split_i], r8
+    mov [split_seg_start], r8
+    inc qword [split_seg_idx]
+    jmp .hsp_seg_loop
+.hsp_done:
+    mov rdx, [split_tuple]
+    mov rax, 4
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_read_dir:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    movzx ecx, word [rsi]
+    test ecx, ecx
+    jz .hrd_root
+    cmp ecx, 1
+    jne .hrd_path
+    cmp word [rsi + 2], 0x002E
+    je .hrd_root
+.hrd_path:
+    call .make_alpha_path
+    push rbx
+    call fs_open_path
+    pop rbx
+    test rax, rax
+    jz .hrd_missing
+    mov [rd_list_sector], r15
+    jmp .hrd_load
+.hrd_root:
+    mov qword [rd_list_sector], 1025
+.hrd_load:
+    mov rdi, [rd_list_sector]
+    call fs_load
+    mov [rd_entries], rsi
+    mov r9, rsi
+    xor r8, r8
+.hrd_count:
+    movzx ecx, word [r9]
+    test ecx, ecx
+    jz .hrd_count_done
+    inc r8
+    lea r9, [r9 + 11 + rcx * 2]
+    jmp .hrd_count
+.hrd_count_done:
+    mov rax, r8
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov [rd_tuple], rax
+    mov [rax], r8
+    mov r9, [rd_entries]
+    xor r10, r10
+.hrd_each:
+    movzx ecx, word [r9]
+    test ecx, ecx
+    jz .hrd_done
+    mov r11, rcx
+    mov rax, rcx
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [rax], r11w
+    xor r8, r8
+.hrd_copy:
+    cmp r8, r11
+    jae .hrd_store
+    mov dx, [r9 + 2 + r8 * 2]
+    mov [rax + 2 + r8 * 2], dx
+    inc r8
+    jmp .hrd_copy
+.hrd_store:
+    mov rdx, r10
+    shl rdx, 4
+    mov rdi, [rd_tuple]
+    lea rdi, [rdi + 8 + rdx]
+    mov qword [rdi], 2
+    mov [rdi + 8], rax
+    lea r9, [r9 + 11 + r11 * 2]
+    inc r10
+    jmp .hrd_each
+.hrd_done:
+    mov rdx, [rd_tuple]
+    mov rax, 4
+    call push_val
+    inc rbx
+    jmp .loop
+.hrd_missing:
+    xor eax, eax
+    xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_read_bytes:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    call .make_alpha_path
+    push rbx
+    call fs_open_path
+    mov r9, rbx
+    pop rbx
+    test rax, rax
+    jz .hrb_missing
+    mov rsi, [last_addr]
+    mov rax, r9
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov [rax], r9
+    xor r8, r8
+.hrb_loop:
+    cmp r8, r9
+    jae .hrb_done
+    mov rcx, r8
+    shl rcx, 4
+    lea r11, [rax + 8 + rcx]
+    mov qword [r11], 1
+    movzx edx, byte [rsi + r8]
+    cvtsi2sd xmm0, edx
+    movq rdx, xmm0
+    mov [r11 + 8], rdx
+    inc r8
+    jmp .hrb_loop
+.hrb_done:
+    mov rdx, rax
+    mov rax, 4
+    call push_val
+    inc rbx
+    jmp .loop
+.hrb_missing:
+    xor eax, eax
+    xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
 .op_lookup:
     ; 一参：路径（α:/ 起，与 list 同一个形状）。回来一个数 —— 起始扇区；找不到回来 0。
     ;
@@ -5111,8 +5417,6 @@ exec:
 
 .op_tuple:
     movzx r15d, word [rsi]
-    test r15, r15
-    jz .tup_empty
     mov rax, r15
     shl rax, 4
     add rax, 8
@@ -5137,18 +5441,14 @@ exec:
     call push_val
     inc rbx
     jmp .loop
-.tup_empty:
-    xor eax, eax
-    xor edx, edx
-    call push_val
-    inc rbx
-    jmp .loop
 
 .op_add:
     call pop_val                    ; 右
     mov r14, rax                    ; 右种类
     mov r15, rdx                    ; 右值
     call pop_val                    ; 左 → rax 种类、rdx 值
+    cmp rax, 4
+    je .add_tuple_check
     cmp rax, 2
     jne .add_num
     cmp r14, 2
@@ -5193,6 +5493,62 @@ exec:
 .cat_done:
     mov rax, 2
     mov rdx, [concat_out]
+    call push_val
+    inc rbx
+    jmp .loop
+.add_tuple_check:
+    cmp r14, 4
+    jne .add_num
+    mov r8, rdx                     ; 左元组
+    mov r9, r15                     ; 右元组
+    mov r10, [r8]
+    mov r11, [r9]
+    mov rax, r10
+    add rax, r11
+    mov [tcat_len], rax
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov [tcat_out], rax
+    mov rcx, [tcat_len]
+    mov [rax], rcx
+    xor rcx, rcx
+.tcat_left:
+    cmp rcx, r10
+    jae .tcat_right
+    mov rdx, rcx
+    shl rdx, 4
+    lea rsi, [r8 + 8 + rdx]
+    mov rdi, [tcat_out]
+    lea rdi, [rdi + 8 + rdx]
+    mov rax, [rsi]
+    mov [rdi], rax
+    mov rax, [rsi + 8]
+    mov [rdi + 8], rax
+    inc rcx
+    jmp .tcat_left
+.tcat_right:
+    xor rcx, rcx
+.tcat_rloop:
+    cmp rcx, r11
+    jae .tcat_done
+    mov rdx, rcx
+    shl rdx, 4
+    lea rsi, [r9 + 8 + rdx]
+    mov rdi, [tcat_out]
+    mov rax, r10
+    add rax, rcx
+    shl rax, 4
+    lea rdi, [rdi + 8 + rax]
+    mov rax, [rsi]
+    mov [rdi], rax
+    mov rax, [rsi + 8]
+    mov [rdi + 8], rax
+    inc rcx
+    jmp .tcat_rloop
+.tcat_done:
+    mov rdx, [tcat_out]
+    mov rax, 4
     call push_val
     inc rbx
     jmp .loop
@@ -14145,6 +14501,36 @@ run_myon_hiren_test:
     call puts64
     call .ask
     mov rsi, line_hiren_probe_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_read
+    call slice_copy
+    mov rsi, line_hiren_read_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_read_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_list
+    call slice_copy
+    mov rsi, line_hiren_list_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_list_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_check
+    call slice_copy
+    mov rsi, line_hiren_check_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_check_tail
     call puts64
 
     mov rax, [hiren_save_line]
@@ -24521,6 +24907,21 @@ myon_dbg_a: dq 0
 hiren_save_line: dq 0
 concat_out: dq 0
 concat_len: dq 0
+split_src: dq 0
+split_len: dq 0
+split_count: dq 0
+split_i: dq 0
+split_seg_start: dq 0
+split_seg_idx: dq 0
+split_tuple: dq 0
+split_str: dq 0
+split_seglen: dq 0
+split_ch: dq 0
+tcat_out: dq 0
+tcat_len: dq 0
+rd_list_sector: dq 0
+rd_entries: dq 0
+rd_tuple: dq 0
 myon_dbg_b: dq 0
 myon_dbg_c: dq 0
 ; slurp 拼出来的路径（α:/ + 参数）与它交出去的串。
@@ -24690,6 +25091,12 @@ bi_name_chr: dw 0x0063, 0x0068, 0x0072
 bi_name_slice: dw 0x0073, 0x006C, 0x0069, 0x0063, 0x0065
 bi_name_ord: dw 0x006F, 0x0072, 0x0064
 bi_name_floor: dw 0x0066, 0x006C, 0x006F, 0x006F, 0x0072
+bi_name_read_text: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0074, 0x0065, 0x0078, 0x0074
+bi_name_file_exists: dw 0x0066, 0x0069, 0x006C, 0x0065, 0x005F, 0x0065, 0x0078, 0x0069, 0x0073, 0x0074, 0x0073
+bi_name_is_dir: dw 0x0069, 0x0073, 0x005F, 0x0064, 0x0069, 0x0072
+bi_name_split: dw 0x0073, 0x0070, 0x006C, 0x0069, 0x0074
+bi_name_read_dir: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0064, 0x0069, 0x0072
+bi_name_read_bytes: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0062, 0x0079, 0x0074, 0x0065, 0x0073
 builtin_table:
     dq 3
     dq bi_name_len
@@ -24781,6 +25188,24 @@ dq exec.op_str
     dq 5
     dq bi_name_floor
     dq exec.op_floor
+    dq 9
+    dq bi_name_read_text
+    dq exec.op_read_text
+    dq 11
+    dq bi_name_file_exists
+    dq exec.op_file_exists
+    dq 6
+    dq bi_name_is_dir
+    dq exec.op_is_dir
+    dq 5
+    dq bi_name_split
+    dq exec.op_split
+    dq 8
+    dq bi_name_read_dir
+    dq exec.op_read_dir
+    dq 10
+    dq bi_name_read_bytes
+    dq exec.op_read_bytes
     dq 0
     dq 0
     dq 0
@@ -25291,12 +25716,21 @@ line_hiren_host_head: db "Yunooka: hiren host begin", 13, 10, 0
 line_hiren_host_tail: db "Yunooka: hiren host end", 13, 10, 0
 line_hiren_probe_head: db "Yunooka: hiren probe begin", 13, 10, 0
 line_hiren_probe_tail: db "Yunooka: hiren probe end", 13, 10, 0
+line_hiren_read_head: db "Yunooka: hiren read begin", 13, 10, 0
+line_hiren_read_tail: db "Yunooka: hiren read end", 13, 10, 0
+line_hiren_list_head: db "Yunooka: hiren list begin", 13, 10, 0
+line_hiren_list_tail: db "Yunooka: hiren list end", 13, 10, 0
+line_hiren_check_head: db "Yunooka: hiren check begin", 13, 10, 0
+line_hiren_check_tail: db "Yunooka: hiren check end", 13, 10, 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0
 line_hiren_noline: db "Yunooka: hiren no input line", 13, 10, 0
 line_hiren_badret: db "Yunooka: hiren result kind ", 0
 hiren_probe: db 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
+hiren_probe_read: db 0xE8, 0xAF, 0xBB, 0xE5, 0x8F, 0x96, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
+hiren_probe_list: db 0xE5, 0x88, 0x97, 0xE5, 0x87, 0xBA, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x20, 0xE7, 0x9B, 0xAE, 0xE5, 0xBD, 0x95, 10, 0
+hiren_probe_check: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2E, 0x74, 0x78, 0x74, 10, 0
 line_myon_px: db "Yunooka: myon px ", 0
 line_myon_missing: db "Yunooka: no myon.hmtn", 13, 10, 0
 line_myon_bad: db "Yunooka: myon bad magic", 13, 10, 0
