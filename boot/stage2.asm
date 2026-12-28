@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 323
+stage2_sectors equ 324
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -14908,6 +14908,46 @@ run_myon_hiren_test:
     mov rsi, line_hiren_miss_tail
     call puts64
 
+    mov rsi, line_hiren_kbd_ready
+    call puts64
+    call read_line_keys
+    test rax, rax
+    jz .kbd_timeout
+    mov rcx, [line_len]
+    cmp rcx, 255
+    jbe .kbd_len_ok
+    mov rcx, 255
+.kbd_len_ok:
+    lea rsi, [line_buf]
+    lea rdi, [myon_line]
+    xor r8, r8
+.kbd_copy:
+    cmp r8, rcx
+    jae .kbd_copied
+    mov al, [rsi + r8]
+    movzx eax, al
+    mov [rdi + 2 + r8 * 2], ax
+    inc r8
+    jmp .kbd_copy
+.kbd_copied:
+    mov [rdi], cx
+    mov rsi, line_hiren_kbd_begin
+    call puts64
+    mov rsi, line_hiren_kbd_line
+    call puts64
+    lea rsi, [line_buf]
+    call puts64
+    call put_nl64
+    call rtc_datetime
+    call .ask_at
+    mov rsi, line_hiren_kbd_end
+    call puts64
+    jmp .kbd_done
+.kbd_timeout:
+    mov rsi, line_hiren_kbd_timeout
+    call puts64
+.kbd_done:
+
     mov rax, [hiren_save_line]
     mov [sh_line_ptr], rax
     mov qword [pkg_base], 0x70000
@@ -26167,6 +26207,11 @@ line_hiren_delete_head: db "Yunooka: hiren delete begin", 13, 10, 0
 line_hiren_delete_tail: db "Yunooka: hiren delete end", 13, 10, 0
 line_hiren_miss_head: db "Yunooka: hiren miss begin", 13, 10, 0
 line_hiren_miss_tail: db "Yunooka: hiren miss end", 13, 10, 0
+line_hiren_kbd_ready: db "Yunooka: hiren kbd ready", 13, 10, 0
+line_hiren_kbd_begin: db "Yunooka: hiren kbd begin", 13, 10, 0
+line_hiren_kbd_line: db "Yunooka: hiren kbd line ", 0
+line_hiren_kbd_end: db "Yunooka: hiren kbd end", 13, 10, 0
+line_hiren_kbd_timeout: db "Yunooka: hiren kbd timeout", 13, 10, 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0

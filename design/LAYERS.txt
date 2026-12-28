@@ -3312,3 +3312,18 @@ Lycoris 入口未接；384 是到预读区 0x40000 之前的最后一格，再�
     survived、HIREN删落盘 都通过；HIREN acceptance 29 passed / 10 of 10。
 
 剩余：按键事件到一行文本、Lycoris 入口、文件数据扇区回收、离线天气。
+
+按键事件到一行文本（2026-12-28，同格再续）
+------------------------------------------
+
+run_myon_hiren_test 末尾加了一段键盘探针：
+
+  一、先打 "Yunooka: hiren kbd ready"，再调 read_line_keys 等一整行；收到后把
+      line_buf 的 ASCII 码元逐个转成 UTF-16 放进 myon_line（上限 255 码元），
+      打印 hiren kbd begin / 「Yunooka: hiren kbd line hi」/ 块 / hiren kbd end。
+  二、宿主 run.mjs 看到 ready 后用送一行送 "hi" 与回车；送一行逐字符加六十毫秒，
+      回车用 1c/9c 成对送，避免 8042 把键一直按住。宿主循环收手条件里的「交互完」
+      新增：有 HIREN 包时必须看到 hiren kbd end，因此在 mbox 之后也不会先退出。
+  三、判据：hiren键块 必须含 line hi、意图 未识别、人格 kohane/1、命令 未登记、
+      Kohane 那句未识别回应；这是从扫描码到一行、再交给 MY_LineAt 的完整一路。
+      第二段实占 324 扇区、余 60（30720 字节），整套 run.mjs exit 0。

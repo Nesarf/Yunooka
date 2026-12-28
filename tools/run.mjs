@@ -580,6 +580,7 @@ let 送过再拒 = false;
 let 送过未绑 = false;
 let 送过信 = false;
 let 送过同级 = false;
+let 送过hiren键 = false;
 // 六十秒。移窗那一条排在 prog 那一串测试的末尾（progtwo 之后），而前三条握手在它前面
 // 就走完了 —— 二十秒不够它跑到，而二十秒之后循环已经退出，送键这一步就永远不会发生。
 // 收手的条件里带着「移窗也跑完了」，所以正常情况下这个上限用不满。
@@ -657,6 +658,12 @@ for (let i = 0; i < 400; i++) {
       vbox(["controlvm", 机名, "keyboardputscancode", "e0", "cd"]);
       送过再拒 = true;
     }
+    // HIREN 的键盘行：主机看到 ready 才送 hi 回车。这是又一条从扫描码到一行文本的路，
+    // 那行再被转成 UTF-16 交给 MY_LineAt。
+    if (!送过hiren键 && 读到.includes("Yunooka: hiren kbd ready")) {
+      送一行("hi");
+      送过hiren键 = true;
+    }
     // 未绑定那一格再来一次按键，而它用的是同一个源 id：源 2 上一趟没登记、这一趟登记了
     // 却没有主人。同一个身份、两种状态 —— 所以两次送同一个键是对的，那让串口上那两行
     // 只差理由一格。
@@ -711,7 +718,8 @@ for (let i = 0; i < 400; i++) {
       && /Yunooka: disguise sig=8 name=1 untrusted/.test(读到)
       && /Yunooka: disguise sig=8 name=1 untrusted[\s\S]*?Yunooka: register denied/.test(读到)
       && /Yunooka: nolock ok/.test(读到)
-      && /Yunooka: mbox ready[\s\S]*?Yunooka: event src=5 kind=key/.test(读到);
+      && /Yunooka: mbox ready[\s\S]*?Yunooka: event src=5 kind=key/.test(读到)
+      && (!fs.existsSync(path.join(建, "hiren.hmtn")) || /Yunooka: hiren kbd end/.test(读到));
     if (交互完 && 全程.every((s) => 读到.includes(s)) && 步数 >= 4 && 结果数 >= 2 && 按名数 >= 2) break;
   }
 }
@@ -1623,6 +1631,7 @@ const hiren写2块 = 取hiren块("Yunooka: hiren write2 begin", "Yunooka: hiren 
 const hiren查2块 = 取hiren块("Yunooka: hiren check2 begin", "Yunooka: hiren check2 end");
 const hiren删块 = 取hiren块("Yunooka: hiren delete begin", "Yunooka: hiren delete end");
 const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren miss end");
+const hiren键块 = 取hiren块("Yunooka: hiren kbd begin", "Yunooka: hiren kbd end");
 const 小时问候 = (h) => {
   const 时段 = h >= 5 && h < 11 ? "清晨"
     : h >= 11 && h < 14 ? "午间"
@@ -1679,9 +1688,14 @@ const hiren成 = !有hiren包 || (
   && hiren删块.includes("Kohane 删掉啦")
   && hiren缺块.includes("意图 测试")
   && hiren缺块.includes("错误 路径不存在：docs/sub/hiren_note.txt")
+  && hiren键块.includes("line hi")
+  && hiren键块.includes("意图 未识别")
+  && hiren键块.includes("人格 kohane/1")
+  && hiren键块.includes("命令 未登记")
+  && hiren键块.includes("Kohane 这句话我还没听懂呢")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，文件命令十段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行与文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }
