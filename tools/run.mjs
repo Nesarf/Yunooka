@@ -1623,6 +1623,15 @@ const hiren写2块 = 取hiren块("Yunooka: hiren write2 begin", "Yunooka: hiren 
 const hiren查2块 = 取hiren块("Yunooka: hiren check2 begin", "Yunooka: hiren check2 end");
 const hiren删块 = 取hiren块("Yunooka: hiren delete begin", "Yunooka: hiren delete end");
 const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren miss end");
+const 小时问候 = (h) => {
+  const 时段 = h >= 5 && h < 11 ? "清晨"
+    : h >= 11 && h < 14 ? "午间"
+      : h >= 14 && h < 18 ? "午后"
+        : h >= 18 && h < 23 ? "夜晚" : "深夜";
+  return { 清晨: "早上好", 午间: "午安", 午后: "下午好", 夜晚: "晚上好", 深夜: "夜深了" }[时段];
+};
+const 当前小时 = new Date().getHours();
+const 可接受问候 = [(当前小时 + 23) % 24, 当前小时, (当前小时 + 1) % 24].map(小时问候);
 const hiren成 = !有hiren包 || (
   hiren宿主块.includes("意图 未识别")
   && hiren宿主块.includes("人格 kohane/1")
@@ -1631,6 +1640,7 @@ const hiren成 = !有hiren包 || (
   && hiren探针块.includes("意图 寒暄")
   && hiren探针块.includes("人格 kohane/1")
   && hiren探针块.includes("命令 greet")
+  && 可接受问候.some((g) => hiren探针块.includes(g))
   && hiren读块.includes("意图 读文件")
   && hiren读块.includes("人格 kohane/1")
   && hiren读块.includes("命令 read")
@@ -1671,7 +1681,7 @@ const hiren成 = !有hiren包 || (
   && hiren缺块.includes("错误 路径不存在：docs/sub/hiren_note.txt")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄，文件命令十段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }

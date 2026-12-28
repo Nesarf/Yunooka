@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 322
+stage2_sectors equ 323
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1913,6 +1913,65 @@ run_rtc_test:
     mov rax, [rtc_d]
     call put_num64
     call put_nl64
+    ret
+
+; 读 RTC 的时、日、月、年，放进 rtc_hour / rtc_day / rtc_month / rtc_year 四个全局。
+; 等 UIP 清再读，BCD 换二进制；年按 2000 + 两位年。小时按 24 小时制读，
+; 若 RTC 给的是 12 小时制（bit7 是下午），把下午的 12 小时制折回 24 小时。
+rtc_datetime:
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+    mov cx, 0xFFFF
+.rd_quiet:
+    mov al, 0x0A
+    call rtc_reg
+    test al, 0x80
+    jz .rd_stable
+    loop .rd_quiet
+.rd_stable:
+    mov al, 0x04
+    call rtc_reg
+    mov r8b, al                    ; 时
+    mov al, 0x07
+    call rtc_reg
+    mov r9b, al                    ; 日
+    mov al, 0x08
+    call rtc_reg
+    mov r10b, al                   ; 月
+    mov al, 0x09
+    call rtc_reg
+    mov r11b, al                   ; 年
+    mov al, r8b
+    test al, 0x80
+    jz .rd_hour_plain
+    and al, 0x7F
+    call bcd_to_bin
+    cmp eax, 12
+    je .rd_hour_store
+    add eax, 12
+    jmp .rd_hour_store
+.rd_hour_plain:
+    call bcd_to_bin
+.rd_hour_store:
+    mov [rtc_hour], rax
+    mov al, r9b
+    call bcd_to_bin
+    mov [rtc_day], rax
+    mov al, r10b
+    call bcd_to_bin
+    mov [rtc_month], rax
+    mov al, r11b
+    call bcd_to_bin
+    add rax, 2000
+    mov [rtc_year], rax
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
     ret
 
 ; 读 RTC 的秒字段，回来 al 是那一个字节。
@@ -14764,7 +14823,8 @@ run_myon_hiren_test:
     call slice_copy
     mov rsi, line_hiren_probe_head
     call puts64
-    call .ask
+    call rtc_datetime
+    call .ask_at
     mov rsi, line_hiren_probe_tail
     call puts64
 
@@ -14873,6 +14933,47 @@ run_myon_hiren_test:
     mov [stack_vals], rax
     mov rdi, name_my_line
     mov r8, 7
+    mov r15, 1
+    call find_fn_by_name
+    test rax, rax
+    jz .ask_nofn
+    mov r12, rsi
+    xor rbx, rbx
+    call exec
+    cmp rax, 2
+    jne .ask_badret
+    mov rsi, rdx
+    call exec.emit_utf8
+    call put_nl64
+    ret
+.ask_at:
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    lea rax, [myon_line]
+    mov qword [stack_kinds], 2
+    mov [stack_vals], rax
+    mov qword [stack_kinds + 8], 1
+    mov rax, [rtc_hour]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov [stack_vals + 8], rdx
+    mov qword [stack_kinds + 16], 1
+    mov rax, [rtc_year]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov [stack_vals + 16], rdx
+    mov qword [stack_kinds + 24], 1
+    mov rax, [rtc_month]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov [stack_vals + 24], rdx
+    mov qword [stack_kinds + 32], 1
+    mov rax, [rtc_day]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov [stack_vals + 32], rdx
+    mov rdi, name_my_line_at
+    mov r8, 9
     mov r15, 1
     call find_fn_by_name
     test rax, rax
@@ -25336,6 +25437,7 @@ fs_myon_path: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F,
 fs_hiren_path: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0068, 0x0069, 0x0072, 0x0065, 0x006E, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E, 0
 name_echo: dw 0x0065, 0x0063, 0x0068, 0x006F
 name_my_line: dw 0x004D, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065
+name_my_line_at: dw 0x004D, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065, 0x0041, 0x0074
 
 ; ---- 内置表 ------------------------------------------------------------
 ;
@@ -25840,6 +25942,10 @@ line_claim_by: db " by=", 0
 line_claim_released: db "Yunooka: claim released who=", 0
 line_rtc_head: db "Yunooka: rtc start=", 0
 line_rtc_delta: db " delta=", 0
+rtc_hour: dq 0
+rtc_year: dq 0
+rtc_month: dq 0
+rtc_day: dq 0
 rtc_a: dq 0
 ; 区块表：每条三格 —— 起点、终点、名字指针。起点为 0 是结束标记。
 ;
