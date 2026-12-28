@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 260
+stage2_sectors equ 311
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -274,7 +274,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 63       ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 127      ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1211,6 +1211,8 @@ long_entry:
     call run_base_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
+    ; Myon 接 HIREN：一行输入 → 一整块应答（同一个包在 VM 里跑真实的 NL 字节码）。
+    call run_myon_hiren_test
     ; 目录写满：该拒绝，而且不许吃掉邻居。排在最后，因为它会把根目录占满。
     call run_dirfull_test
     ; 根目录满了之后别的目录仍然写得进 —— 这一条不在主链上。
@@ -2509,6 +2511,62 @@ slice_copy:
     xor ecx, ecx
     ret
 
+; 两个值的比较：rax = 左种类、rdx = 左值、r14 = 右种类、r15 = 右值。
+; 回来 rax = -1 / 0 / 1。数按数值比，串按 UTF-16 码元逐位比，别的种类比指针。
+cmp_values:
+    cmp rax, r14
+    jne .cv_less
+    cmp rax, 2
+    je .cv_str
+    cmp rax, 1
+    je .cv_num
+    cmp rdx, r15
+    jb .cv_less
+    ja .cv_greater
+    xor eax, eax
+    ret
+.cv_num:
+    movq xmm0, rdx
+    movq xmm1, r15
+    comisd xmm0, xmm1
+    jb .cv_less
+    ja .cv_greater
+    xor eax, eax
+    ret
+.cv_str:
+    mov r8, rdx
+    mov r9, r15
+    movzx ecx, word [r8]
+    movzx esi, word [r9]
+    mov r10, rcx
+    cmp r10, rsi
+    jbe .cv_min
+    mov r10, rsi
+.cv_min:
+    xor r11, r11
+.cv_loop:
+    cmp r11, r10
+    jae .cv_len
+    movzx eax, word [r8 + 2 + r11 * 2]
+    movzx edi, word [r9 + 2 + r11 * 2]
+    cmp eax, edi
+    jb .cv_less
+    ja .cv_greater
+    inc r11
+    jmp .cv_loop
+.cv_len:
+    cmp rcx, rsi
+    jb .cv_less
+    ja .cv_greater
+    xor eax, eax
+    ret
+.cv_less:
+    mov rax, -1
+    ret
+.cv_greater:
+    mov rax, 1
+    ret
+
 ; 跑一个函数：入口处栈里已经有参数（这一版只有一个），rsi/r13 由 find_fn 给好。
 exec:
     call scan_instrs
@@ -2520,6 +2578,10 @@ exec:
     movzx eax, byte [rsi]
     inc rsi
     mov r14, rax
+    cmp r14, 1                      ; 赋值（HMYR 的号）
+    je .op_set
+    cmp r14, 29                     ; 存（HMYR 的号）
+    je .op_set
     cmp r14, 5                      ; 常量
     je .op_const
     cmp r14, 19                     ; 取
@@ -2558,6 +2620,30 @@ exec:
     je .op_sub                      ; 一直没接 —— 而这正是「加一条 opcode 是三处」的又一次
     cmp r14, 6                      ; 除
     je .op_div
+    cmp r14, 22                     ; 乘
+    je .op_mul
+    cmp r14, 21                     ; 余
+    je .op_mod
+    cmp r14, 20                     ; 小
+    je .op_lt
+    cmp r14, 18                     ; 小等
+    je .op_le
+    cmp r14, 11                     ; 大
+    je .op_gt
+    cmp r14, 23                     ; 不等
+    je .op_ne
+    cmp r14, 25                     ; 非
+    je .op_not
+    cmp r14, 8                      ; 字段
+    je .op_field
+    cmp r14, 27                     ; 记录
+    je .op_record
+    cmp r14, 31                     ; 组
+    je .op_tuple
+    cmp r14, 15                     ; 假跳留
+    je .op_jf_keep
+    cmp r14, 17                     ; 真跳留
+    je .op_jt_keep
     ; 不认的指令：把号报出来。静默返回「空」会让一个陌生的操作码看起来像「算出了空值」，
     ; 而这两件事在串口上应该分得开。
     mov rsi, line_unknown_op
@@ -2681,11 +2767,14 @@ exec:
     inc rbx
     jmp .loop
 .op_bool:
-    xor eax, eax
-    ; 布尔没有立即数：真假的来源是栈顶？—— 不。回到表里看清：布尔是「把常量真假压栈」，
-    ; 而它的立即数形状是 none，所以值来自……没有。这一版把它当「压真」处理并记下这一处。
+    ; HMYR 的「布尔」不是压常量，而是「把栈顶转成真假」：弹出来、判真、再压回 Bool。
+    call pop_val
+    call truthy
     mov rax, 3
     mov rdx, 1
+    jnc .bool_push
+    xor edx, edx
+.bool_push:
     call push_val
     inc rbx
     jmp .loop
@@ -2705,6 +2794,32 @@ exec:
     call truthy
     pop rax
     jnc .take_jump
+    inc rbx
+    jmp .loop
+.op_jf_keep:
+    mov eax, [rsi]
+    push rax
+    mov rcx, [stack_top]
+    dec rcx
+    mov rax, [stack_kinds + rcx * 8]
+    mov rdx, [stack_vals + rcx * 8]
+    call truthy
+    pop rax
+    jc .take_jump
+    call pop_val
+    inc rbx
+    jmp .loop
+.op_jt_keep:
+    mov eax, [rsi]
+    push rax
+    mov rcx, [stack_top]
+    dec rcx
+    mov rax, [stack_kinds + rcx * 8]
+    mov rdx, [stack_vals + rcx * 8]
+    call truthy
+    pop rax
+    jnc .take_jump
+    call pop_val
     inc rbx
     jmp .loop
 .op_jmp:
@@ -2773,12 +2888,131 @@ exec:
     add r9, 24
     jmp .bt_next
 
-; len：一个参数，返回串的长度。
+.op_chr:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    push rax
+    mov rax, 4
+    call alloc64
+    pop rcx
+    mov word [rax], 1
+    mov [rax + 2], cx
+    mov rdx, rax
+    mov rax, 2
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_ord:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    movzx eax, word [rdx + 2]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_floor:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    cvtsi2sd xmm1, rax
+    comisd xmm0, xmm1
+    jae .floor_done
+    dec rax
+    cvtsi2sd xmm1, rax
+.floor_done:
+    movq rdx, xmm1
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_slice:
+    cmp r14, 3
+    jne .builtin_unknown
+    call pop_val                    ; 止点
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_n], rax
+    call pop_val                    ; 起点
+    movq xmm0, rdx
+    cvttsd2si rax, xmm0
+    mov [si_pos], rax
+    call pop_val                    ; 原串
+    mov [si_src], rdx
+    mov rsi, [si_src]
+    movzx eax, word [rsi]
+    mov [si_n1], rax
+    mov rax, [si_n]
+    test rax, rax
+    jns .slice_end_lo
+    xor eax, eax
+.slice_end_lo:
+    cmp rax, [si_n1]
+    jbe .slice_end_ok
+    mov rax, [si_n1]
+.slice_end_ok:
+    mov [si_n], rax
+    mov rax, [si_pos]
+    test rax, rax
+    jns .slice_pos_lo
+    xor eax, eax
+.slice_pos_lo:
+    cmp rax, [si_n1]
+    jbe .slice_pos_ok
+    mov rax, [si_n1]
+.slice_pos_ok:
+    mov [si_pos], rax
+    cmp rax, [si_n]
+    jb .slice_nonempty
+    mov rax, 2
+    call alloc64
+    mov word [rax], 0
+    mov rdx, rax
+    mov rax, 2
+    call push_val
+    inc rbx
+    jmp .loop
+.slice_nonempty:
+    mov rax, [si_n]
+    sub rax, [si_pos]
+    mov [si_n], rax
+    mov rax, [si_n]
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [si_out], rax
+    mov rcx, [si_n]
+    mov [rax], cx
+    mov qword [si_dst], 0
+    call .si_span
+    mov rax, 2
+    mov rdx, [si_out]
+    call push_val
+    inc rbx
+    jmp .loop
+
+; len：一个参数，返回串或元组的长度。
 .op_len:
     cmp r14, 1
     jne .builtin_unknown
     call pop_val
+    cmp rax, 4                      ; 元组：长度是块头的 qword
+    je .len_tuple
     movzx eax, word [rdx]           ; 串的值是指针，长度在它指的地方
+    jmp .len_push
+.len_tuple:
+    mov rax, [rdx]
+.len_push:
     cvtsi2sd xmm0, rax
     movq rdx, xmm0
     mov rax, 1                      ; 数
@@ -3147,7 +3381,7 @@ exec:
     test rax, rax
     jz .rp_fail
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -3252,7 +3486,7 @@ exec:
     test rax, rax
     jz .rn_fail
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -3383,7 +3617,7 @@ exec:
     ; 残留碰到的数（7），而不是挑 0 —— 0 加一与「没送到」加一，在读数上是一样的 1。
     mov [stack_kinds], rax
     mov [stack_vals], rdx
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -3468,7 +3702,7 @@ exec:
     mov rdx, [rp_b]
     mov [stack_kinds + 8], rax
     mov [stack_vals + 8], rdx
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -3549,7 +3783,7 @@ exec:
     mov rdx, [rp_b]
     mov [stack_kinds + 8], rax
     mov [stack_vals + 8], rdx
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -3627,7 +3861,7 @@ exec:
     mov rdx, [rp_b]
     mov [stack_kinds + 8], rax
     mov [stack_vals + 8], rdx
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -4639,11 +4873,11 @@ exec:
     mov rcx, [frame_sp]
     mov rdx, rcx
     inc rcx
-    cmp rcx, 4
+    cmp rcx, 12
     jae .call_miss_frame            ; 帧用完了：宁可停下，也不要盖掉别人的帧
     mov [frame_sp], rcx
     mov rax, [frame_slotbase + rdx * 8]
-    add rax, 8                      ; 八格一帧
+    add rax, 36                     ; 三十六格一帧
     mov [frame_slotbase + rcx * 8], rax
     mov rax, [rsp + 0]
     mov [frame_count + rdx * 8], rax
@@ -4700,24 +4934,270 @@ exec:
     call puts64
     jmp .none
 
-.op_ge:
+.op_mul:
     call pop_val                    ; 右
-    mov r14, rdx
+    movq xmm1, rdx
     call pop_val                    ; 左
     movq xmm0, rdx
-    movq xmm1, r14
-    comisd xmm0, xmm1
-    setae al                        ; 左 >= 右
+    mulsd xmm0, xmm1
+    movq rdx, xmm0
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_mod:
+    call pop_val                    ; 右
+    movq xmm1, rdx
+    call pop_val                    ; 左
+    movq xmm0, rdx
+    movapd xmm2, xmm0
+    divsd xmm2, xmm1
+    cvttsd2si rax, xmm2
+    cvtsi2sd xmm2, rax
+    mulsd xmm2, xmm1
+    subsd xmm0, xmm2
+    movq rdx, xmm0
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_lt:
+    call pop_val
+    mov r14, rax
+    mov r15, rdx
+    call pop_val
+    call cmp_values
+    test rax, rax
+    setl al
+    jmp .push_cmp
+.op_le:
+    call pop_val
+    mov r14, rax
+    mov r15, rdx
+    call pop_val
+    call cmp_values
+    test rax, rax
+    setle al
+    jmp .push_cmp
+.op_gt:
+    call pop_val
+    mov r14, rax
+    mov r15, rdx
+    call pop_val
+    call cmp_values
+    test rax, rax
+    setg al
+    jmp .push_cmp
+.op_ge:
+    call pop_val
+    mov r14, rax
+    mov r15, rdx
+    call pop_val
+    call cmp_values
+    test rax, rax
+    setge al
+    jmp .push_cmp
+.op_ne:
+    call pop_val
+    mov r14, rax
+    mov r15, rdx
+    call pop_val
+    call cmp_values
+    test rax, rax
+    setne al
+    jmp .push_cmp
+.push_cmp:
     movzx rdx, al
     mov rax, 3
     call push_val
     inc rbx
     jmp .loop
 
+.op_not:
+    call pop_val
+    call truthy
+    setc al
+    movzx rdx, al
+    mov rax, 3
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_field:
+    mov r15, rsi                    ; 立即数：字段名（u16 长度 + 码元）
+    call pop_val
+    cmp rax, 5
+    jne .field_miss
+    mov r14, rdx
+    mov r8, [r14]
+    lea r9, [r14 + 8]
+    xor r10, r10
+.field_next:
+    cmp r10, r8
+    jae .field_miss
+    mov r11, [r9]
+    movzx eax, word [r15]
+    movzx ecx, word [r11]
+    cmp eax, ecx
+    jne .field_skip
+    xor esi, esi
+.field_chars:
+    cmp rsi, rax
+    jae .field_found
+    mov dx, [r15 + 2 + rsi * 2]
+    cmp dx, [r11 + 2 + rsi * 2]
+    jne .field_skip
+    inc rsi
+    jmp .field_chars
+.field_found:
+    mov rax, [r9 + 8]
+    mov rdx, [r9 + 16]
+    call push_val
+    inc rbx
+    jmp .loop
+.field_skip:
+    add r9, 24
+    inc r10
+    jmp .field_next
+.field_miss:
+    xor eax, eax
+    xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_record:
+    movzx r15d, word [rsi]
+    add rsi, 2
+    mov rax, r15
+    imul rax, 24
+    add rax, 8
+    call alloc64
+    mov r14, rax
+    mov [r14], r15
+    xor r10, r10
+    mov r8, r14
+    add r8, 8
+.rec_names:
+    cmp r10, r15
+    jae .rec_values
+    mov [r8], rsi
+    movzx eax, word [rsi]
+    lea rsi, [rsi + 2 + rax * 2]
+    add r8, 24
+    inc r10
+    jmp .rec_names
+.rec_values:
+    mov r9, r15
+.rec_pop:
+    test r9, r9
+    jz .rec_done
+    dec r9
+    call pop_val
+    mov rcx, r9
+    imul rcx, 24
+    lea r11, [r14 + 8 + rcx]
+    mov [r11 + 8], rax
+    mov [r11 + 16], rdx
+    jmp .rec_pop
+.rec_done:
+    mov rax, 5
+    mov rdx, r14
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_tuple:
+    movzx r15d, word [rsi]
+    test r15, r15
+    jz .tup_empty
+    mov rax, r15
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov r14, rax
+    mov [r14], r15
+    mov r9, r15
+.tup_pop:
+    test r9, r9
+    jz .tup_done
+    dec r9
+    call pop_val
+    mov rcx, r9
+    shl rcx, 4
+    lea r11, [r14 + 8 + rcx]
+    mov [r11], rax
+    mov [r11 + 8], rdx
+    jmp .tup_pop
+.tup_done:
+    mov rax, 4
+    mov rdx, r14
+    call push_val
+    inc rbx
+    jmp .loop
+.tup_empty:
+    xor eax, eax
+    xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
 .op_add:
     call pop_val                    ; 右
-    movq xmm1, rdx
-    call pop_val                    ; 左
+    mov r14, rax                    ; 右种类
+    mov r15, rdx                    ; 右值
+    call pop_val                    ; 左 → rax 种类、rdx 值
+    cmp rax, 2
+    jne .add_num
+    cmp r14, 2
+    jne .add_num
+    mov r8, rdx                     ; 左串
+    mov r9, r15                     ; 右串
+    mov rsi, r8
+    movzx r10d, word [rsi]          ; 左长
+    mov rsi, r9
+    movzx r11d, word [rsi]          ; 右长
+    mov rax, r10
+    add rax, r11
+    mov [concat_len], rax
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [concat_out], rax
+    mov rcx, [concat_len]
+    mov [rax], cx
+    mov rdi, rax                    ; 目标串
+    mov rsi, r8
+    xor edx, edx
+.cat_left:
+    cmp rdx, r10
+    jae .cat_right
+    mov ax, [rsi + 2 + rdx * 2]
+    mov [rdi + 2 + rdx * 2], ax
+    inc rdx
+    jmp .cat_left
+.cat_right:
+    mov rsi, r9
+    xor edx, edx
+.cat_right_loop:
+    cmp rdx, r11
+    jae .cat_done
+    mov ax, [rsi + 2 + rdx * 2]
+    mov rcx, r10
+    add rcx, rdx
+    mov [rdi + 2 + rcx * 2], ax
+    inc rdx
+    jmp .cat_right_loop
+.cat_done:
+    mov rax, 2
+    mov rdx, [concat_out]
+    call push_val
+    inc rbx
+    jmp .loop
+.add_num:
+    movq xmm1, r15
     movq xmm0, rdx
     addsd xmm0, xmm1
     movq rdx, xmm0
@@ -4757,7 +5237,9 @@ exec:
 .op_index:
     call pop_val                    ; 下标
     mov r14, rdx
-    call pop_val                    ; 目标串
+    call pop_val                    ; 目标：串或元组
+    cmp rax, 4
+    je .index_tuple
     push rdx                        ; 串指针：f64_to_int 会用掉 rdx
     mov rax, r14
     call f64_to_int
@@ -4772,6 +5254,19 @@ exec:
     pop rax
     mov [rdx + 2], ax
     mov rax, 2                      ; 串
+    call push_val
+    inc rbx
+    jmp .loop
+.index_tuple:
+    push rdx                        ; 元组指针
+    mov rax, r14
+    call f64_to_int
+    mov rcx, rax
+    pop rdx
+    mov r8, rcx
+    shl r8, 4
+    mov rax, [rdx + r8 + 8]         ; 元素的种类
+    mov rdx, [rdx + r8 + 16]        ; 元素的值
     call push_val
     inc rbx
     jmp .loop
@@ -4810,7 +5305,7 @@ call_test:
 
     mov r12, 0x70000 + 65950
     mov r13, 2
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     call scan_instrs                ; 换一张偏移表：它只对当前这段指令流有意义
     xor rbx, rbx
@@ -4969,7 +5464,7 @@ run_by_name_twice:
     test rax, rax
     jz byname_missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -4982,7 +5477,7 @@ run_by_name_twice:
     test rax, rax
     jz byname_missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -5054,7 +5549,7 @@ run_is_digit:
     mov r12, rsi
     xor rbx, rbx
     mov qword [frame_sp], 0
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov rax, 2                      ; 串
     mov [stack_kinds], rax
     mov rax, char7
@@ -5071,7 +5566,7 @@ run_is_digit:
     mov r12, rsi
     xor rbx, rbx
     mov qword [frame_sp], 0
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov rax, 2
     mov [stack_kinds], rax
     mov rax, chara
@@ -8578,7 +9073,7 @@ run_remove_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -8631,7 +9126,7 @@ run_list_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -8702,7 +9197,7 @@ run_save_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9251,7 +9746,7 @@ run_repl_live:
     test rax, rax
     jz .unknown
     mov r12, rsi                   ; 指令流
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9357,7 +9852,7 @@ run_program:
     test rax, rax
     jz prog_nomain
     mov r12, rsi                    ; 指令流
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9405,7 +9900,7 @@ run_prog_sum_test:
     test rax, rax
     jz .missing
     mov r12, rsi                    ; 指令流
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9487,7 +9982,7 @@ run_prog_text_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9575,7 +10070,7 @@ run_prog_kana_test:
     test rax, rax
     jz .miss
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9686,7 +10181,7 @@ run_prog_kana_file_test:
     test rax, rax
     jz .miss
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9783,7 +10278,7 @@ run_prog_strins_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9835,7 +10330,7 @@ run_prog_cut_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9891,7 +10386,7 @@ run_prog_edit_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -9944,7 +10439,7 @@ run_prog_keys_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10024,7 +10519,7 @@ run_prog_cursor_test:
     test rax, rax
     jz .miss
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10083,7 +10578,7 @@ run_prog_press_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10145,7 +10640,7 @@ run_prog_type2_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10207,7 +10702,7 @@ run_prog_mline_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10297,7 +10792,7 @@ run_prog_mlen_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10349,7 +10844,7 @@ run_prog_launch_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10411,7 +10906,7 @@ run_prog_app_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10467,7 +10962,7 @@ run_prog_hold_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10511,7 +11006,7 @@ run_prog_kidlookup_test:
     test rax, rax
     jz .kid_missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10554,7 +11049,7 @@ run_prog_kidscan_test:
     test rax, rax
     jz .scan_missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10629,7 +11124,7 @@ run_prog_echo_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10698,7 +11193,7 @@ run_prog_title_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10772,7 +11267,7 @@ run_prog_clip_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10838,7 +11333,7 @@ run_prog_file_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10907,7 +11402,7 @@ run_prog_set_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -10988,7 +11483,7 @@ run_prog_loop_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11065,7 +11560,7 @@ run_prog_global_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11081,7 +11576,7 @@ run_prog_global_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11149,7 +11644,7 @@ run_prog_drag_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11162,7 +11657,7 @@ run_prog_drag_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11184,7 +11679,7 @@ run_prog_drag_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11197,7 +11692,7 @@ run_prog_drag_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11328,7 +11823,7 @@ run_prog_frame_test:
     jmp put_nl64
 .reset_and_run:
     ; 每次 exec 前把解释器的状态归零：栈顶、帧号、pc。三样都是上一个函数留下的。
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -11437,7 +11932,7 @@ run_prog_retitle_test:
     jmp put_nl64
 .reset_and_run:
     ; 每次 exec 前把解释器的状态归零：栈顶、帧号、pc。三样都是上一个函数留下的。
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -11479,7 +11974,7 @@ run_prog_bridge_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11534,7 +12029,7 @@ run_prog_bump_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11663,7 +12158,7 @@ run_prog_redraw_test:
     mov qword [pkg_base], 0x70000
     jmp put_nl64
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -11735,7 +12230,7 @@ run_prog_shift_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11795,7 +12290,7 @@ run_prog_sum2_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11845,7 +12340,7 @@ run_prog_sub_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -11950,7 +12445,7 @@ run_prog_draw_test:
     mov qword [pkg_base], 0x70000
     jmp put_nl64
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -12032,7 +12527,7 @@ run_prog_size_test:
     mov qword [pkg_base], 0x70000
     jmp put_nl64
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -12082,7 +12577,7 @@ run_prog_high_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -12235,7 +12730,7 @@ run_prog_two_test:
     mov qword [pkg_base], 0x70000
     jmp put_nl64
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -12392,7 +12887,7 @@ run_prog_move_test:
     call .reset_and_run
     ret
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -13332,7 +13827,7 @@ run_same_test:
     call .reset_and_run
     ret
 .reset_and_run:
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     jmp exec
@@ -13375,7 +13870,7 @@ run_win_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -13435,7 +13930,7 @@ run_filesize_test:
     test rax, rax
     jz .missing
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -13497,7 +13992,7 @@ run_myon_test:
     test rax, rax
     jz .nofn
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -13579,7 +14074,7 @@ run_myon2_test:
     test rax, rax
     jz .nofn
     mov r12, rsi
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -13615,6 +14110,94 @@ run_myon2_test:
     mov rsi, line_myon2_nofn
     call puts64
     ret
+; HIREN 的 Myon 行协议：一行输入 → 一整块应答。
+; 包由 HIREN tools/myon-pack.mjs 产出（lib/myon_vm.hmoca，MY_Line 一参）。
+run_myon_hiren_test:
+    mov rax, [sh_line_ptr]
+    mov [hiren_save_line], rax
+    mov rdi, fs_hiren_path
+    call fs_open_path
+    test rax, rax
+    jz .missing
+    mov r14, [last_addr]
+    mov rdi, r14
+    mov rsi, seed_magic
+    mov rcx, 5
+    call bytes_eq
+    jc .bad
+    mov [pkg_base], r14
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    call slice_copy
+    test rax, rax
+    jz .noline
+    mov rsi, line_hiren_host_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_host_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe
+    call slice_copy
+    mov rsi, line_hiren_probe_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_probe_tail
+    call puts64
+
+    mov rax, [hiren_save_line]
+    mov [sh_line_ptr], rax
+    mov qword [pkg_base], 0x70000
+    ret
+.missing:
+    mov rsi, line_hiren_missing
+    call puts64
+    ret
+.bad:
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_hiren_bad
+    call puts64
+    ret
+.noline:
+    mov rsi, line_hiren_noline
+    call puts64
+    ret
+.ask:
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    lea rax, [myon_line]
+    mov qword [stack_kinds], 2
+    mov [stack_vals], rax
+    mov rdi, name_my_line
+    mov r8, 7
+    mov r15, 1
+    call find_fn_by_name
+    test rax, rax
+    jz .ask_nofn
+    mov r12, rsi
+    xor rbx, rbx
+    call exec
+    cmp rax, 2
+    jne .ask_badret
+    mov rsi, rdx
+    call exec.emit_utf8
+    call put_nl64
+    ret
+.ask_nofn:
+    mov rsi, line_hiren_nofn
+    call puts64
+    ret
+.ask_badret:
+    mov r15, rax
+    mov rsi, line_hiren_badret
+    call puts64
+    mov rax, r15
+    call put_num64
+    call put_nl64
+    ret
+
 prog_bad:
     mov qword [pkg_base], 0x70000
     mov rsi, line_prog_bad
@@ -13668,7 +14251,7 @@ run_repl:
     test rax, rax
     jz repl_unknown
     mov r12, rsi                  ; 指令流
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
     call exec
@@ -14028,7 +14611,7 @@ run_div_test:
     push r13
     mov r12, div_prog
     mov r13, 4
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     call scan_instrs
     xor rbx, rbx
@@ -22763,7 +23346,7 @@ run_fn116:
     ; 参数进帧 0 的槽 0。「取」读的是槽区，不是运算栈 —— 所以这里直接写槽，
     ; 而不是压一次栈让两边「对得上」。上一版两条路都写一遍，那正是隐患：
     ; 一旦它们不同步，读到的参数与算出来的参数就是两个值。
-    mov qword [stack_top], 32
+    mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     mov rax, 1                      ; 数
     mov [stack_kinds], rax
@@ -22813,14 +23396,14 @@ skip_imm:
     add rsi, 3                     ; u16 槽号 + u8 是否声明
     ret
 .record:
-    movzx ecx, word [rsi]
+    movzx r14d, word [rsi]
     add rsi, 2
 .rec_loop:
-    test ecx, ecx
+    test r14d, r14d
     jz .done
     movzx eax, word [rsi]
     lea rsi, [rsi + 2 + rax * 2]
-    dec ecx
+    dec r14d
     jmp .rec_loop
 .call:
     movzx eax, word [rsi]          ; 名字在前
@@ -23828,15 +24411,16 @@ rp_b: dq 0
 ; 就要十帧，而那条递归是尾调用，所以真正常用的路不吃帧；四帧留给「调完还要接着算」
 ; 的那种。
 align 8
-stack_kinds: times 48 dq 0
-stack_vals:  times 48 dq 0
-stack_top:   dq 32
+stack_base equ 432
+stack_kinds: times 768 dq 0
+stack_vals:  times 768 dq 0
+stack_top:   dq stack_base
 frame_sp:      dq 0
-frame_pc:      times 4 dq 0
-frame_instr:   times 4 dq 0
-frame_count:   times 4 dq 0
-frame_slotbase: times 4 dq 0
-instr_offsets: times 64 dq 0
+frame_pc:      times 12 dq 0
+frame_instr:   times 12 dq 0
+frame_count:   times 12 dq 0
+frame_slotbase: times 12 dq 0
+instr_offsets: times 1536 dq 0
 test_arg: dq 1
 ata_buf: dq 0
 ; 字库那一层的三个地址，与「缓冲里现在是第几块」。
@@ -23934,6 +24518,9 @@ name_kuaichang: dw 0x5757, 0x957F
 name_is_digit: dw 0x0069, 0x0073, 0x005F, 0x0064, 0x0069, 0x0067, 0x0069, 0x0074
 fs_myon_name: dw 0x006D, 0x0079, 0x006F, 0x006E, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E
 myon_dbg_a: dq 0
+hiren_save_line: dq 0
+concat_out: dq 0
+concat_len: dq 0
 myon_dbg_b: dq 0
 myon_dbg_c: dq 0
 ; slurp 拼出来的路径（α:/ + 参数）与它交出去的串。
@@ -24024,7 +24611,9 @@ line_full_ok: db "Yunooka: dirfull wrote ", 0
 line_full_mid: db " refused ", 0
 line_full_eaten: db "Yunooka: dirfull ate docs", 13, 10, 0
 fs_myon_path: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x006D, 0x0079, 0x006F, 0x006E, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E, 0
+fs_hiren_path: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0068, 0x0069, 0x0072, 0x0065, 0x006E, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E, 0
 name_echo: dw 0x0065, 0x0063, 0x0068, 0x006F
+name_my_line: dw 0x004D, 0x0059, 0x005F, 0x004C, 0x0069, 0x006E, 0x0065
 
 ; ---- 内置表 ------------------------------------------------------------
 ;
@@ -24097,6 +24686,10 @@ bi_name_runpkgn: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x006E
 bi_name_claimp: dw 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x0070
 bi_name_lookup: dw 0x006C, 0x006F, 0x006F, 0x006B, 0x0075, 0x0070
 bi_name_str: dw 0x0073, 0x0074, 0x0072
+bi_name_chr: dw 0x0063, 0x0068, 0x0072
+bi_name_slice: dw 0x0073, 0x006C, 0x0069, 0x0063, 0x0065
+bi_name_ord: dw 0x006F, 0x0072, 0x0064
+bi_name_floor: dw 0x0066, 0x006C, 0x006F, 0x006F, 0x0072
 builtin_table:
     dq 3
     dq bi_name_len
@@ -24176,6 +24769,18 @@ dq exec.op_lookup
 dq 3
 dq bi_name_str
 dq exec.op_str
+    dq 3
+    dq bi_name_chr
+    dq exec.op_chr
+    dq 5
+    dq bi_name_slice
+    dq exec.op_slice
+    dq 3
+    dq bi_name_ord
+    dq exec.op_ord
+    dq 5
+    dq bi_name_floor
+    dq exec.op_floor
     dq 0
     dq 0
     dq 0
@@ -24682,6 +25287,16 @@ line_prog_sum_bad: db "Yunooka: prog sum missing", 13, 10, 0
 line_prog: db "Yunooka: prog main -> ", 0
 line_prog_missing: db "Yunooka: no prog.hmtn", 13, 10, 0
 line_myon_done: db "Yunooka: event=myon write ok", 13, 10, 0
+line_hiren_host_head: db "Yunooka: hiren host begin", 13, 10, 0
+line_hiren_host_tail: db "Yunooka: hiren host end", 13, 10, 0
+line_hiren_probe_head: db "Yunooka: hiren probe begin", 13, 10, 0
+line_hiren_probe_tail: db "Yunooka: hiren probe end", 13, 10, 0
+line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
+line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
+line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0
+line_hiren_noline: db "Yunooka: hiren no input line", 13, 10, 0
+line_hiren_badret: db "Yunooka: hiren result kind ", 0
+hiren_probe: db 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
 line_myon_px: db "Yunooka: myon px ", 0
 line_myon_missing: db "Yunooka: no myon.hmtn", 13, 10, 0
 line_myon_bad: db "Yunooka: myon bad magic", 13, 10, 0

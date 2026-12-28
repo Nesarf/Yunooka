@@ -895,8 +895,9 @@ const 存成 = 存行 !== null && !/^0+$/.test(存行[1]) && 存行[2] === "6"
 //
 // 钉长度而不是条数，是因为长度同时管住了顺序与分隔符；只数条数的话，
 // 四份名字拼反了、或者少一个空格，都照样过。
+const hiren挂 = fs.existsSync(path.join(建, "hiren.hmtn"));
 const 列行2 = /Yunooka: prog list -> (\d+)/.exec(读到);
-const 列成2 = 列行2 !== null && 列行2[1] === "33";
+const 列成2 = 列行2 !== null && Number(列行2[1]) === (hiren挂 ? 44 : 33);
 
 // 时钟在走。
 //
@@ -946,7 +947,7 @@ const 率成 = 率行 !== null
 // 钉长度而不是条数，因为它同时管住顺序与分隔符；而它比「三条」多管一件事 ——
 // 若删除只把名字弄没而把链切断，list 会数到第一条就停，那个数会是 9。
 const 删行 = /Yunooka: prog remove -> (\d+)/.exec(读到);
-const 删成 = 删行 !== null && 删行[1] === "23";
+const 删成 = 删行 !== null && Number(删行[1]) === (hiren挂 ? 34 : 23);
 const 晚行 = /Yunooka: dirfull docs ok ([0-9A-F]+) (\d+)/.exec(读到);
 const 晚成 = 晚行 !== null && !/^0+$/.test(晚行[1]) && Number(晚行[2]) > 0;
 const 满行 = /Yunooka: dirfull wrote (\d+) refused (\d+)/.exec(读到);
@@ -1603,6 +1604,31 @@ const myon写行 = /myon here\r?\necho hello world\r?\n/.test(读到)
   && /^Yunooka: myon px (?:[0-9A-F]{16} ){3}[0-9A-F]{16}$/m.test(读到)
   && /^Yunooka: myon px 0{14}2F 0{14}2F 0{14}2F 0{14}1C$/m.test(读到);
 const myon写成 = myon写行;
+
+// HIREN 的 Myon 行协议：build 挂了 docs/hiren.hmtn 才要求这两段。
+// 一段走宿主那一行（echo hello world，应当未识别），一段走探针“你好”（应当寒暄）。
+// 包的字节来自 HIREN lib/myon_vm.hmoca 经 tools/myon-pack.mjs 编出的 myon_vm.hmtn。
+const 有hiren包 = fs.existsSync(path.join(建, "hiren.hmtn"));
+const 取hiren块 = (头, 尾) => {
+  const m = new RegExp(头 + "\\r?\\n([\\s\\S]*?)" + 尾).exec(读到);
+  return m ? m[1] : "";
+};
+const hiren宿主块 = 取hiren块("Yunooka: hiren host begin", "Yunooka: hiren host end");
+const hiren探针块 = 取hiren块("Yunooka: hiren probe begin", "Yunooka: hiren probe end");
+const hiren成 = !有hiren包 || (
+  hiren宿主块.includes("意图 未识别")
+  && hiren宿主块.includes("人格 kohane/1")
+  && hiren宿主块.includes("命令 未登记")
+  && hiren宿主块.includes("Kohane 这句话我还没听懂呢")
+  && hiren探针块.includes("意图 寒暄")
+  && hiren探针块.includes("人格 kohane/1")
+  && hiren探针块.includes("命令 greet")
+);
+if (有hiren包) {
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄"
+    : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
+      + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
+}
 
 // 分段读：宿主把一行八个字符按 3、2、3、3 分四次抄出来。
 //
@@ -3263,6 +3289,7 @@ const 其余成 = 有种子
     && 回声成
     && myon写成
     && myon2成
+    && hiren成
     && sha512成
     && 详成
     && 认前二
@@ -3420,7 +3447,7 @@ if (!成了) {
       索查: 索成, 窗口: 窗成, 此电脑: 列成, 健康: 健成, 大小: 量成, 能力: 力成, 盘空间分段: 空间段成, 系统保护: 守成,
       详情: 详成, 签名: 签成, 域算术: fp成, 域加减: fp2成, 点运算: pt成, 标量乘: ptm成,
       点编码: pte成, 点解码: ptr成, 验签: sig成, 第三环: on3成, 盘健康: nv健康成,
-      切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成,
+      切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成, HIREN: hiren成,
       // 窗口成 与 窗成 是两个不同的人：窗口成 是「包画了一个窗口」（win px），
       // 窗成 是「这台电脑的骨架」（window，四个位置各一种颜色）。两块都要点名。
       窗口包: 窗口成,

@@ -2949,6 +2949,17 @@ if (落名) {
 // 外五件 -> 签名 -> 核心清单 那条链算出 9，预读区只盖到 1033，而文件在 1048。
 const 基础库记录 = 建基础库();
 const 基础库像 = fs.readFileSync(基础库记录.image);
+// --hiren：HIREN 的 Myon 包（tools/myon-pack.mjs 产出，含 MY_Line 一参入口）。
+const 海伦参 = (() => {
+  const i = process.argv.indexOf("--hiren");
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+})();
+let 海伦字节 = Buffer.alloc(0);
+if (海伦参) {
+  if (!fs.existsSync(海伦参)) 失败("给的 --hiren 包不在：" + 海伦参);
+  海伦字节 = fs.readFileSync(海伦参);
+  if (海伦字节.subarray(0, 5).toString("latin1") !== "HMYRB") 失败("--hiren 给的不是 HMYRB 包");
+}
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -2972,6 +2983,7 @@ const 数据区清单 = [
   { 名: "sign.bin", 内容: 签名清单, 扇区: 1 },
   { 名: "auth.bin", 内容: 第三环签名, 扇区: 1 },
   { 名: "myon.hmtn", 内容: 回声字节, 扇区: 1 },
+  ...(海伦字节.length ? [{ 名: "hiren.hmtn", 内容: 海伦字节 }] : []),
   { 名: "edit.hmtn", 内容: 编辑字节, 扇区: 1 },
   ...外五件.map(([名, 内容]) => ({ 名, 内容, 扇区: 1 })),
   // 一条声明的消息与它的署名。两者分开存：消息是可以公开重算的字节，署名是凭证。
@@ -3114,6 +3126,7 @@ const 子目录 = Buffer.alloc(512);
 let 子位 = 写条目(子目录, 0, "note.txt", 0, 数据起 + 1, 子文件.length);
 子位 = 写条目(子目录, 子位, "sub", 1, 子目录2号, 0);
 子位 = 写条目(子目录, 子位, "myon.hmtn", 0, myon起, 回声字节.length);
+if (海伦字节.length) 子位 = 写条目(子目录, 子位, "hiren.hmtn", 0, 取起("hiren.hmtn"), 海伦字节.length);
 
 
 
@@ -3275,6 +3288,12 @@ const 盘UUID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
 const 转 = spawnSync(VBox, ["convertfromraw", 盘像, 盘, "--format", "VDI", "--uuid", 盘UUID], { encoding: "utf8" });
 if (转.status !== 0) 失败("convertfromraw 失败：" + String(转.stderr || "").slice(0, 300));
 console.log("vdi      " + 盘 + "（" + Math.round(fs.statSync(盘).size / 1024) + " KiB）");
+if (海伦参) {
+  fs.copyFileSync(海伦参, path.join(建, "hiren.hmtn"));
+  console.log("HIREN 包 " + 海伦参 + "（" + 海伦字节.length + " 字节）挂进 docs/hiren.hmtn");
+} else {
+  try { fs.unlinkSync(path.join(建, "hiren.hmtn")); } catch {}
+}
 
 // 造完之后把它交出去。
 //

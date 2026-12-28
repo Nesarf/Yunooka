@@ -1736,6 +1736,27 @@ hello.txt docs cmd.txt repl.txt math.txt
 「名字落在哪一层、日后谁去改它」，所以它写在 [design/LAYERS.txt](design/LAYERS.txt) 第六节，
 而不写在这里。
 
+### 接上 HIREN 的 Myon 行协议（2026-12-28）
+
+现在 Myon 真的能当 HIREN 的窗口：HIREN 的 lib/myon_vm.hmoca 提供一个一参入口
+MY_Line(文本)（时间是 8:00、2026-12-28，天气空、种子 1），tools/myon-pack.mjs 把它
+与依赖编成 HMYRB 包（65 个函数、32414 字节）；YNOK 构建时用 --hiren 挂进盘上的
+docs/hiren.hmtn，启动测试读一条输入行、调用它、把返回的整块文本打到串口。
+
+为了跑真实的 HIREN 字节码，VM 补了 HIREN 用到的十四种操作码（赋值、存、字段、大、
+假跳留、真跳留、小等、小、余、乘、不等、非、记录、组）、记录与元组值、字符串拼接、
+chr/ord/slice/floor 内置，并把每帧从 8 槽扩到 36 槽、帧深到 12、指令偏移表到 1536
+项。一条验收：宿主那一行「echo hello world」得「意图 未识别 / 命令 未登记」，「你好」
+得「意图 寒暄 / 人格 kohane/1 / 命令 greet」以及日期、天气、黄历；run.mjs 判据
+「HIREN 行协议」通过，整套 exit 0。
+
+    node D:\Hiou Rengo\tools\myon-pack.mjs
+    node tools/build.mjs --seed D:\himeyuri\bootstrap\pack.hmtn --hiren D:\Hiou Rengo\build\myon_vm.hmtn
+    node tools/run.mjs
+
+诚实边界：时钟是钉住的，按键事件到一行文本还没有接，file 类命令落到客人盘的路径语义
+还没有定，天气是离线样例；Lycoris 的同一入口未接。
+
 ### 为什么当初写在盘上
 
 shell 有两半。**解释**那一半是「读到一行、认它、回答」，**交互**那一半是「那一行从键盘
