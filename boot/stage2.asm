@@ -1213,6 +1213,8 @@ long_entry:
     call run_myon_test
     ; Myon 接 HIREN：一行输入 → 一整块应答（同一个包在 VM 里跑真实的 NL 字节码）。
     call run_myon_hiren_test
+    ; 扇区回收：删除后同目录再写，新扇区应等于刚释放的那个。
+    call run_reclaim_test
     ; 目录写满：该拒绝，而且不许吃掉邻居。排在最后，因为它会把根目录占满。
     call run_dirfull_test
     ; 根目录满了之后别的目录仍然写得进 —— 这一条不在主链上。
@@ -4587,6 +4589,15 @@ exec:
     jz .remove_zero
     cmp qword [remove_persist], 0
     je .remove_ok
+    cmp qword [del_type], 0
+    jne .remove_no_data
+    mov rdi, [del_start]
+    test rdi, rdi
+    jz .remove_no_data
+    cmp qword [del_size], 512
+    ja .remove_no_data
+    call fs_free_sector
+.remove_no_data:
     mov [last_dir_sec], r13
     mov rdi, 1024
     call fs_load
@@ -4595,7 +4606,7 @@ exec:
     xor r9, r9
 .remove_flush:
     cmp r9, [last_dir_pages]
-    jae .remove_ok
+    jae .remove_super
     mov rdi, [last_dir_sec]
     add rdi, r9
     call fs_load
@@ -4605,6 +4616,12 @@ exec:
     jc .remove_zero
     inc r9
     jmp .remove_flush
+.remove_super:
+    mov rdi, 1024
+    call fs_load
+    mov rdi, 1024
+    call ata_write
+    jc .remove_zero
 .remove_ok:
     mov rdx, 0x3FF0000000000000     ; 1.0
     jmp .remove_put
@@ -4741,7 +4758,7 @@ exec:
     mov rsi, [wt_out]
     movzx ecx, word [rsi]
 .save_encoded:
-    cmp rcx, 2048
+    cmp rcx, 512
     ja .save_fail
     lea rdi, [save_buf]
     xor r8, r8
@@ -4854,6 +4871,11 @@ exec:
     mov rdi, [last_write_sec]
     call fs_load
     mov rdi, [last_write_sec]
+    call ata_write
+    jc .save_zero
+    mov rdi, 1024
+    call fs_load
+    mov rdi, 1024
     call ata_write
     jc .save_zero
     mov rdx, 0x3FF0000000000000     ; 1.0
@@ -9922,6 +9944,138 @@ run_save_test:
 ;
 ; 名字用 f00..f39：每条三码元，二十五字节左右，而根目录只剩五百来字节 —— 四十次
 ; 一定撞到边界。名字各不相同，所以拒绝只可能来自上界，不可能来自重名。
+; ======================================================================
+; 扇区回收：同一目录写 A → 删 A 并释放 → 再写同名 B，B 应落在 A 的扇区
+; ======================================================================
+run_reclaim_test:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [write_dir], 0
+    mov rdi, 1024
+    call fs_load
+    mov eax, [rsi + 12]
+    mov rsi, rax
+    mov r8, fs_docs_name
+    mov r9, 4
+    call fs_lookup
+    test rax, rax
+    jz .fail
+    mov rsi, r15
+    mov r8, fs_sub_name
+    mov r9, 3
+    call fs_lookup
+    test rax, rax
+    jz .fail
+    mov r13, r15
+    ; A：先在 docs/sub 写一份
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, fs_reclaim_data
+    mov rcx, 1
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rax, [last_write_sec]
+    mov [reclaim_a], rax
+    ; 删 A 并把它释放到空闲链
+    mov rdi, fs_reclaim_name
+    mov rsi, r13
+    call fs_delete
+    test rax, rax
+    jz .fail
+    mov rdi, [del_start]
+    call fs_free_sector
+    ; B：同名再写，分配器应先弹出刚释放的 A
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, fs_reclaim_data
+    mov rcx, 1
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rax, [last_write_sec]
+    mov [reclaim_b], rax
+    ; 清理 B：删条目、把扇区放回空闲链，不落盘
+    mov rdi, fs_reclaim_name
+    mov rsi, r13
+    call fs_delete
+    test rax, rax
+    jz .fail
+    mov rdi, [del_start]
+    call fs_free_sector
+    mov rax, [reclaim_a]
+    cmp rax, [reclaim_b]
+    jne .fail
+    mov rsi, line_reclaim_ok
+    call puts64
+    mov rax, [reclaim_a]
+    call put_num64
+    mov al, ' '
+    call putc64
+    mov rax, [reclaim_b]
+    call put_num64
+    call put_nl64
+    ; 覆盖：写 A2 → 覆盖同名 → 旧扇区应回到空闲链头
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, fs_reclaim_data
+    mov rcx, 1
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rax, [last_write_sec]
+    mov [reclaim_a], rax
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, fs_reclaim_data
+    mov rcx, 1
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rdi, 1024
+    call fs_load
+    mov eax, [rsi + 32]
+    cmp rax, [reclaim_a]
+    jne .fail
+    mov rdi, fs_reclaim_name
+    mov rsi, r13
+    call fs_delete
+    test rax, rax
+    jz .fail
+    mov rdi, [del_start]
+    call fs_free_sector
+    mov rsi, line_reclaim_over_ok
+    call puts64
+    mov rax, [reclaim_a]
+    call put_num64
+    call put_nl64
+    jmp .done
+.fail:
+    mov rsi, line_reclaim_fail
+    call puts64
+    mov rax, [reclaim_a]
+    call put_num64
+    mov al, ' '
+    call putc64
+    mov rax, [reclaim_b]
+    call put_num64
+    call put_nl64
+.done:
+    mov qword [write_dir], 0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 run_dirfull_test:
     xor r15, r15                    ; 成功
     xor r14, r14                    ; 拒绝
@@ -16169,6 +16323,14 @@ fs_delete:
     jmp .dfind
 .dfound:
     movzx eax, word [r9]
+    lea rdx, [r9 + 2 + rax * 2]
+    movzx ecx, byte [rdx]
+    mov [del_type], rcx
+    mov ecx, [rdx + 1]
+    mov [del_start], rcx
+    mov ecx, [rdx + 5]
+    mov [del_size], rcx
+    movzx eax, word [r9]
     lea r14, [rax * 2 + 11]        ; 这一条的字节数
     lea r15, [r9 + r14]            ; 下一条的起点，也就是要搬的源
     mov rsi, r15
@@ -16198,6 +16360,26 @@ fs_delete:
     pop r12
     ret
 
+; 释放一个数据扇区到空闲链：把旧链头写进该扇区前四字节，超级块 +32 指向它。
+; rdi = 扇区号；超块固定在第 1024 号扇区。
+fs_free_sector:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rdi, 1024
+    call fs_load
+    mov r13, rsi
+    mov rdi, r12
+    call fs_load
+    mov eax, [r13 + 32]
+    mov [rsi], eax
+    mov [r13 + 32], r12d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 fs_write_file:
     push r11
     push r12
@@ -16211,13 +16393,29 @@ fs_write_file:
     mov rdi, 1024
     call fs_load
     mov rbx, rsi                   ; 超级块
-    ; 新扇区号 = 数据起 + (总数 - 数据起 - 空闲)
+    ; 分配：先弹超级块 +32 的空闲链；链空才从尾部取（总数 - 空闲）。
+    mov qword [alloc_from_free], 0
+    mov eax, [rbx + 32]
+    test eax, eax
+    jz .alloc_tail
+    mov r15d, eax
+    mov [last_write_sec], r15
+    mov qword [alloc_from_free], 1
+    mov rdi, r15
+    call fs_load
+    mov eax, [rsi]
+    mov [rbx + 32], eax
+    mov r15, [last_write_sec]
+    jmp .alloc_ready
+.alloc_tail:
     mov eax, [rbx + 8]
     sub eax, [rbx + 20]
     sub eax, [rbx + 24]
     add eax, [rbx + 20]
     mov r15d, eax
-    mov [last_write_sec], r15       ; 数据那一页：save 要把它写回盘
+    mov [last_write_sec], r15
+.alloc_ready:
+    ; 数据那一页：save 要把它写回盘
     ; 找根目录里的第一个空条目（名字长度为 0）
     ; 写到哪一层由 write_dir 说：0 是根目录，非零是某一个目录的扇区。
     ;
@@ -16284,6 +16482,10 @@ fs_write_file:
     ; 覆盖几次就浪费掉几个扇区，这是已知的账，不是漏掉的。
     mov rsi, line_write_over
     call puts64
+    mov eax, [rcx + 1]
+    mov [ov_start], rax
+    mov eax, [rcx + 5]
+    mov [ov_size], rax
     mov byte [rcx], 0              ; 类型：文件
     mov [rcx + 1], r15d            ; 新扇区
     mov [rcx + 5], r14d            ; 新字节数
@@ -16294,7 +16496,17 @@ fs_write_file:
     mov rcx, r14
     cld
     rep movsb
+    mov rdi, [ov_start]
+    test rdi, rdi
+    jz .exists_no_oldfree
+    cmp qword [ov_size], 512
+    ja .exists_no_oldfree
+    call fs_free_sector
+.exists_no_oldfree:
+    cmp qword [alloc_from_free], 0
+    jne .exists_nodec
     dec dword [rbx + 24]
+.exists_nodec:
     mov rax, 1
     jmp .done
 .not_same:
@@ -16350,10 +16562,18 @@ fs_write_file:
     mov rcx, r14
     cld                            ; rep 系列的搬运要看方向位，而不该假设别人留了 0
     rep movsb
+    cmp qword [alloc_from_free], 0
+    jne .slot_nodec
     dec dword [rbx + 24]           ; 空闲数减一
+.slot_nodec:
     mov rax, 1
     jmp .done
 .fail:
+    cmp qword [alloc_from_free], 0
+    je .fail_ret
+    mov rdi, r15
+    call fs_free_sector
+.fail_ret:
     xor eax, eax
 .done:
     pop rbx
@@ -24928,7 +25148,19 @@ space_report:
     call fs_load
     mov r12, rsi
     mov r13d, [r12 + 8]             ; 盘上扇区总数
-    mov r14d, [r12 + 24]            ; 空闲扇区总数
+    mov r14d, [r12 + 24]            ; 尾部空闲扇区数
+    mov eax, [r12 + 32]             ; 空闲链头：把链上的扇区也数进剩余
+.space_chain:
+    test eax, eax
+    jz .space_chain_done
+    inc r14
+    push rax
+    mov edi, eax
+    call fs_load
+    pop rax
+    mov eax, [rsi]
+    jmp .space_chain
+.space_chain_done:
     mov r15d, [r12 + 12]            ; 根目录的扇区
 
     mov rsi, line_space_name
@@ -25377,6 +25609,14 @@ tcat_out: dq 0
 tcat_len: dq 0
 save_as_len: dq 0
 save_chars: dq 0
+alloc_from_free: dq 0
+ov_start: dq 0
+ov_size: dq 0
+del_type: dq 0
+del_start: dq 0
+del_size: dq 0
+reclaim_a: dq 0
+reclaim_b: dq 0
 remove_persist: dq 0
 wt_in: dq 0
 wt_n: dq 0
@@ -25408,7 +25648,7 @@ nk_buf: dw 0, 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
-save_buf: times 2048 db 0
+save_buf: times 512 db 0
 save_name: times 132 dw 0
 save_len: dq 0
 last_write_sec: dq 0
@@ -25452,6 +25692,9 @@ line_utf8_read_bad: db "read bad", 13, 10, 0
 line_utf8_write_head: db "write ", 0
 line_prog_remove_bad: db "Yunooka: prog remove missing", 13, 10, 0
 fs_docs_name: dw 0x0064, 0x006F, 0x0063, 0x0073
+fs_sub_name: dw 0x0073, 0x0075, 0x0062, 0
+fs_reclaim_name: dw 0x0072, 0x0065, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x0074, 0x006D, 0x0070, 0
+fs_reclaim_data: db 'R'
 fs_late_name: dw 0x006C, 0x0061, 0x0074, 0x0065, 0x002E, 0x0074, 0x0078, 0x0074, 0
 fs_late_data: db 'x', 'y'
 late_probe: dq 0
@@ -26212,6 +26455,9 @@ line_hiren_kbd_begin: db "Yunooka: hiren kbd begin", 13, 10, 0
 line_hiren_kbd_line: db "Yunooka: hiren kbd line ", 0
 line_hiren_kbd_end: db "Yunooka: hiren kbd end", 13, 10, 0
 line_hiren_kbd_timeout: db "Yunooka: hiren kbd timeout", 13, 10, 0
+line_reclaim_ok: db "Yunooka: reclaim ok ", 0
+line_reclaim_fail: db "Yunooka: reclaim fail ", 0
+line_reclaim_over_ok: db "Yunooka: reclaim overwrite ok ", 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0

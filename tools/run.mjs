@@ -1632,6 +1632,11 @@ const hiren查2块 = 取hiren块("Yunooka: hiren check2 begin", "Yunooka: hiren 
 const hiren删块 = 取hiren块("Yunooka: hiren delete begin", "Yunooka: hiren delete end");
 const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren miss end");
 const hiren键块 = 取hiren块("Yunooka: hiren kbd begin", "Yunooka: hiren kbd end");
+const 回收行 = /Yunooka: reclaim (ok|fail) (\d+) (\d+)/.exec(读到);
+const 回收覆行 = /Yunooka: reclaim overwrite ok (\d+)/.exec(读到);
+const 回收成 = 回收行 !== null && 回收行[1] === "ok"
+  && 回收行[2] === 回收行[3] && 回收行[2] !== "0"
+  && 回收覆行 !== null && 回收覆行[1] === 回收行[2];
 const 小时问候 = (h) => {
   const 时段 = h >= 5 && h < 11 ? "清晨"
     : h >= 11 && h < 14 ? "午间"
@@ -1699,6 +1704,9 @@ if (有hiren包) {
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }
+console.log("扇区回收   " + (回收成
+  ? "通过：删除后再写与覆盖旧扇区都回到同一格 " + 回收行[2]
+  : (回收行 ? "不通过：" + 回收行[0] : "(没跑到)")));
 
 // 分段读：宿主把一行八个字符按 3、2、3、3 分四次抄出来。
 //
@@ -3360,6 +3368,7 @@ const 其余成 = 有种子
     && myon写成
     && myon2成
     && hiren成
+    && 回收成
     && sha512成
     && 详成
     && 认前二
@@ -3518,6 +3527,7 @@ if (!成了) {
       详情: 详成, 签名: 签成, 域算术: fp成, 域加减: fp2成, 点运算: pt成, 标量乘: ptm成,
       点编码: pte成, 点解码: ptr成, 验签: sig成, 第三环: on3成, 盘健康: nv健康成,
       切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成, HIREN: hiren成,
+      扇区回收: 回收成,
       // 窗口成 与 窗成 是两个不同的人：窗口成 是「包画了一个窗口」（win px），
       // 窗成 是「这台电脑的骨架」（window，四个位置各一种颜色）。两块都要点名。
       窗口包: 窗口成,
