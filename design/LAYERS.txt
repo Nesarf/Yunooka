@@ -3271,3 +3271,26 @@ UTF-8 与落盘（2026-12-28，同格再续）
 边界：save / slurp 两个底层内置仍按低字节与 UTF-16LE 工作（HIREN write_text/read_text 已
 走 UTF-8）；文件数据扇区覆写/删除后不回收；stage2 到 320 扇区上限、0 余量；real clock、
 按键行、Lycoris 未接。
+
+UTF-8 下沉与 384 扇区（2026-12-28，同格再续）
+------------------------------------------
+
+一、loader 加第六批：LBA 329、段 0x3800、64 扇区到 0x40000；build 的第二段上限从
+    320 抬到 384（0x40000，顶到预读区之前）。种子仍从实际 stage2 之后起（符号
+    seed_lba 由 stage2_sectors 推），没有挪到 0x70000 以外。实际主体当时 320→325
+    （save/slurp 的 UTF-8 代码），随后删掉被转发取代的 write_text/read_text 旧内联
+    编解码（5.6 KB 死代码），实占回落到 322 扇区、余 62（31744 字节）。
+二、save 的 UTF-8：内容以 511 码元为限，编成 1/2/3/4 字节（代理对合成 4 字节，
+    最多 1533 字节）；save_buf 扩到 2048；save_chars 记录原字符数，供 write_text
+    返回（save_as_len 现在只表示「返回字符数」，不再表示「内容已编码」）。编码是
+    save 自己做的，包与 HIREN 共用。
+三、slurp 的 UTF-8：FF FE 走 UTF-16LE 码元，EF BB BF 跳 BOM，其余按 UTF-8 解回
+    UTF-16（1 到 4 字节，非法字节 U+FFFD），堆上分配，长度上限 65535 码元；不再
+    走旧的字节直通与 255 码元缓冲。
+四、write_text 退成「置 save_as_len=1 并跳 save」，read_text 退成「丢编码参数、
+    把路径交回 slurp」；HIREN 的写读探针因此直接验到 save/slurp 的 UTF-8。
+    验收：十段块全过，二趟 save survived 与 HIREN删落盘 通过，整套 exit 0。
+
+剩余：文件数据扇区在覆盖/删除后不回收（分配仍是顺序计数）；真实时钟、按键事件到
+一行文本、Lycoris 入口未接；384 是到预读区 0x40000 之前的最后一格，再长要改预读区
+与种子的位置。

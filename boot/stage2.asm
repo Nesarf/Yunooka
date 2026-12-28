@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 320
+stage2_sectors equ 322
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4081,199 +4081,12 @@ exec:
 .op_read_text:
     cmp r14, 2
     jne .builtin_unknown
-    call pop_val                    ; 编码（UTF-8 由这一侧自己解）
+    call pop_val                    ; 编码（slurp 自己认 BOM/UTF-8）
     call pop_val                    ; 路径
-    mov rsi, rdx
-    call .make_alpha_path
-    push rbx
-    call fs_open_path
-    mov r9, rbx                     ; 字节数
-    pop rbx
-    test rax, rax
-    jz .rt_missing
-    mov rsi, [last_addr]
-    mov rax, r9
-    shl rax, 1
-    add rax, 2
-    call alloc64
-    mov rdi, rax                    ; 输出串
-    cmp r9, 2
-    jb .rt_utf8
-    cmp byte [rsi], 0xFF
-    jne .rt_chk_utf8bom
-    cmp byte [rsi + 1], 0xFE
-    je .rt_utf16
-.rt_chk_utf8bom:
-    cmp r9, 3
-    jb .rt_utf8
-    cmp byte [rsi], 0xEF
-    jne .rt_utf8
-    cmp byte [rsi + 1], 0xBB
-    jne .rt_utf8
-    cmp byte [rsi + 2], 0xBF
-    jne .rt_utf8
-    add rsi, 3
-    sub r9, 3
-    jmp .rt_utf8
-.rt_utf16:
-    add rsi, 2
-    sub r9, 2
-    shr r9, 1
-    xor r8, r8
-    xor r10, r10
-.rt_u16_loop:
-    cmp r8, r9
-    jae .rt_done
-    cmp r10, 65535
-    jae .rt_done
-    mov ax, [rsi + r8 * 2]
-    mov [rdi + 2 + r10 * 2], ax
-    inc r8
-    inc r10
-    jmp .rt_u16_loop
-.rt_utf8:
-    xor r8, r8
-    xor r10, r10
-.rt_utf8_loop:
-    cmp r8, r9
-    jae .rt_done
-    cmp r10, 65535
-    jae .rt_done
-    movzx eax, byte [rsi + r8]
-    cmp eax, 0x80
-    jb .rt_ascii
-    cmp eax, 0xC2
-    jb .rt_bad
-    cmp eax, 0xDF
-    jbe .rt_two
-    cmp eax, 0xEF
-    jbe .rt_three
-    cmp eax, 0xF4
-    jbe .rt_four
-    jmp .rt_bad
-.rt_ascii:
-    mov [rdi + 2 + r10 * 2], ax
-    inc r10
-    inc r8
-    jmp .rt_utf8_loop
-.rt_two:
-    lea rcx, [r8 + 1]
-    cmp rcx, r9
-    jae .rt_bad
-    movzx edx, byte [rsi + r8 + 1]
-    cmp edx, 0x80
-    jb .rt_bad
-    cmp edx, 0xC0
-    jae .rt_bad
-    and eax, 0x1F
-    shl eax, 6
-    and edx, 0x3F
-    or eax, edx
-    mov [rdi + 2 + r10 * 2], ax
-    inc r10
-    add r8, 2
-    jmp .rt_utf8_loop
-.rt_three:
-    lea rcx, [r8 + 2]
-    cmp rcx, r9
-    jae .rt_bad
-    movzx edx, byte [rsi + r8 + 1]
-    cmp edx, 0x80
-    jb .rt_bad
-    cmp edx, 0xC0
-    jae .rt_bad
-    movzx ecx, byte [rsi + r8 + 2]
-    cmp ecx, 0x80
-    jb .rt_bad
-    cmp ecx, 0xC0
-    jae .rt_bad
-    and eax, 0x0F
-    shl eax, 12
-    and edx, 0x3F
-    shl edx, 6
-    or eax, edx
-    and ecx, 0x3F
-    or eax, ecx
-    cmp eax, 0x800
-    jb .rt_bad
-    cmp eax, 0xD800
-    jb .rt_three_store
-    cmp eax, 0xDFFF
-    jbe .rt_bad
-.rt_three_store:
-    mov [rdi + 2 + r10 * 2], ax
-    inc r10
-    add r8, 3
-    jmp .rt_utf8_loop
-.rt_four:
-    lea rcx, [r8 + 3]
-    cmp rcx, r9
-    jae .rt_bad
-    movzx edx, byte [rsi + r8 + 1]
-    cmp edx, 0x80
-    jb .rt_bad
-    cmp edx, 0xC0
-    jae .rt_bad
-    movzx ecx, byte [rsi + r8 + 2]
-    cmp ecx, 0x80
-    jb .rt_bad
-    cmp ecx, 0xC0
-    jae .rt_bad
-    movzx r11d, byte [rsi + r8 + 3]
-    cmp r11d, 0x80
-    jb .rt_bad
-    cmp r11d, 0xC0
-    jae .rt_bad
-    and eax, 0x07
-    shl eax, 18
-    and edx, 0x3F
-    shl edx, 12
-    or eax, edx
-    and ecx, 0x3F
-    shl ecx, 6
-    or eax, ecx
-    and r11d, 0x3F
-    or eax, r11d
-    cmp eax, 0x10000
-    jb .rt_bad
-    cmp eax, 0x10FFFF
-    ja .rt_bad
-    cmp r10, 65533
-    jae .rt_done
-    sub eax, 0x10000
-    mov edx, eax
-    shr edx, 10
-    add edx, 0xD800
-    mov [rdi + 2 + r10 * 2], dx
-    inc r10
-    and eax, 0x3FF
-    add eax, 0xDC00
-    mov [rdi + 2 + r10 * 2], ax
-    inc r10
-    add r8, 4
-    jmp .rt_utf8_loop
-.rt_bad:
-    mov word [rdi + 2 + r10 * 2], 0xFFFD
-    inc r10
-    inc r8
-    jmp .rt_utf8_loop
-.rt_done:
-    mov [rdi], r10w
-    mov rdx, rdi
     mov rax, 2
     call push_val
-    inc rbx
-    jmp .loop
-.rt_missing:
-    mov rax, 2
-    call alloc64
-    mov word [rax], 0
-    mov rdx, rax
-    mov rax, 2
-    call push_val
-    inc rbx
-    jmp .loop
-
+    mov r14, 1
+    jmp .op_slurp
 .op_file_exists:
     cmp r14, 1
     jne .builtin_unknown
@@ -4621,118 +4434,8 @@ exec:
 .op_write_text:
     cmp r14, 2
     jne .builtin_unknown
-    call pop_val                    ; 内容
-    mov rsi, rdx
-    movzx eax, word [rsi]
-    mov [save_chars], rax           ; 返回给 HIREN 的是原字符数
-    mov [wt_in], rsi
-    mov [wt_n], rax
-    mov rcx, rax
-    imul rcx, rcx, 3                ; 每个码元最多三个字节
-    mov rax, rcx
-    shl rax, 1
-    add rax, 2
-    call alloc64
-    mov [wt_out], rax
-    mov rsi, [wt_in]
-    mov rdi, [wt_out]
-    mov r9, [wt_n]
-    xor r8, r8
-    xor r10, r10
-.wt_loop:
-    cmp r8, r9
-    jae .wt_done
-    movzx eax, word [rsi + 2 + r8 * 2]
-    cmp eax, 0x80
-    jb .wt_ascii
-    cmp eax, 0x800
-    jb .wt_two
-    cmp eax, 0xD800
-    jb .wt_three
-    cmp eax, 0xDBFF
-    ja .wt_three
-    lea rcx, [r8 + 1]
-    cmp rcx, r9
-    jae .wt_three
-    movzx edx, word [rsi + 2 + rcx * 2]
-    cmp edx, 0xDC00
-    jb .wt_three
-    cmp edx, 0xDFFF
-    ja .wt_three
-    sub eax, 0xD800
-    shl eax, 10
-    sub edx, 0xDC00
-    add eax, edx
-    add eax, 0x10000
-    mov ecx, eax
-    shr ecx, 18
-    or ecx, 0xF0
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    shr ecx, 12
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    shr ecx, 6
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    add r8, 2
-    jmp .wt_loop
-.wt_ascii:
-    mov [rdi + 2 + r10 * 2], ax
-    inc r10
-    inc r8
-    jmp .wt_loop
-.wt_two:
-    mov ecx, eax
-    shr ecx, 6
-    or ecx, 0xC0
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    inc r8
-    jmp .wt_loop
-.wt_three:
-    mov ecx, eax
-    shr ecx, 12
-    or ecx, 0xE0
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    shr ecx, 6
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    mov ecx, eax
-    and ecx, 0x3F
-    or ecx, 0x80
-    mov [rdi + 2 + r10 * 2], cx
-    inc r10
-    inc r8
-    jmp .wt_loop
-.wt_done:
-    mov [rdi], r10w
-    mov rdx, [wt_out]
-    mov rax, 2
-    call push_val
     mov qword [save_as_len], 1
     jmp .op_save
-
 .op_delete_file:
     cmp r14, 1
     jne .builtin_unknown
@@ -4859,9 +4562,8 @@ exec:
 .op_save:
     ; 两参：名字（串，不带路径）、内容（串）。回来一个数：1 写成 / 0 没写成。
     ;
-    ; 与 slurp 对称：那边把字节摊成码元，这边把码元压回字节。文件是按字节计的，而包里的
-    ; 串是 UTF-16，所以两边各做一次同一个近似 —— 非 ASCII 会走样，而这一版没有编码表。
-    ; 那个限制只该记住一处，所以这里不另立一套规矩。
+    ; 内容按 UTF-8 编码后落盘（save_as_len 是 write_text 的返回形式开关，不再表示
+    ; 内容已经编过码）。slurp 对称地按 BOM 与 UTF-8 解回 UTF-16。
     ;
     ; 名字不带路径：fs_write_file 只会往根目录追加条目，它还不认子目录。让接口先长成实现
     ; 做得到的样子，比让包以为它能写任何地方好 —— 后者失败的时候，包会以为是自己写错了。
@@ -4873,7 +4575,114 @@ exec:
     call pop_val                    ; 内容（最后一个参数在栈顶）
     mov rsi, rdx
     movzx ecx, word [rsi]           ; 码元数
+    mov [save_chars], rcx           ; write_text 要的是原字符数
     cmp rcx, 511
+    ja .save_fail
+    mov [wt_in], rsi
+    mov [wt_n], rcx
+    mov rax, rcx
+    imul rax, rax, 3
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov [wt_out], rax
+    mov rsi, [wt_in]
+    mov rdi, [wt_out]
+    mov r9, [wt_n]
+    xor r8, r8
+    xor r10, r10
+.sv_loop:
+    cmp r8, r9
+    jae .sv_done
+    movzx eax, word [rsi + 2 + r8 * 2]
+    cmp eax, 0x80
+    jb .sv_ascii
+    cmp eax, 0x800
+    jb .sv_two
+    cmp eax, 0xD800
+    jb .sv_three
+    cmp eax, 0xDBFF
+    ja .sv_three
+    lea rcx, [r8 + 1]
+    cmp rcx, r9
+    jae .sv_three
+    movzx edx, word [rsi + 2 + rcx * 2]
+    cmp edx, 0xDC00
+    jb .sv_three
+    cmp edx, 0xDFFF
+    ja .sv_three
+    sub eax, 0xD800
+    shl eax, 10
+    sub edx, 0xDC00
+    add eax, edx
+    add eax, 0x10000
+    mov ecx, eax
+    shr ecx, 18
+    or ecx, 0xF0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 12
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 6
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    add r8, 2
+    jmp .sv_loop
+.sv_ascii:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    inc r8
+    jmp .sv_loop
+.sv_two:
+    mov ecx, eax
+    shr ecx, 6
+    or ecx, 0xC0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    inc r8
+    jmp .sv_loop
+.sv_three:
+    mov ecx, eax
+    shr ecx, 12
+    or ecx, 0xE0
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    shr ecx, 6
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    mov ecx, eax
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov [rdi + 2 + r10 * 2], cx
+    inc r10
+    inc r8
+    jmp .sv_loop
+.sv_done:
+    mov [rdi], r10w
+    mov rsi, [wt_out]
+    movzx ecx, word [rsi]
+.save_encoded:
+    cmp rcx, 2048
     ja .save_fail
     lea rdi, [save_buf]
     xor r8, r8
@@ -4881,7 +4690,7 @@ exec:
     cmp r8, rcx
     jae .save_copied
     mov ax, [rsi + 2 + r8 * 2]
-    mov [rdi + r8], al              ; 低字节，与 slurp 的读取对称
+    mov [rdi + r8], al
     inc r8
     jmp .save_body
 .save_copied:
@@ -5049,58 +4858,176 @@ exec:
     jmp .slurp_miss
 .slurp_ok:
     ; 内容在预读区里：[last_addr] 是起点，r9 是字节数（fs_open_path 交回来的）。
-    ;
-    ; 编码由文件自己说：开头两个字节是 FF FE 就是 UTF-16LE，每两字节一个码元；否则按
-    ; ASCII 一刀切，每个字节一个码元。到这一格为止这一层一直只有后一条 —— 而盘上的
-    ; 文本有两种（hello.txt 与 cmd.txt 是单字节，repl.txt 与 math.txt 是 UTF-16），
-    ; 于是「读得到」这件事在 UTF-16 上是错的，只是从来没有人用 slurp 读过那种文件。
-    ;
-    ; 为什么是 BOM 而不是「长度是偶数就当 UTF-16」：hello.txt 是二十二字节、偶数，
-    ; 而它一个码元一个字节 —— 按长度猜会把它读成十一个码元，症状是「文件少了一半」。
-    ; 为什么不写成「包自己决定」：包没有字节，它拿到的是码元；编码是文件的事，读的那
-    ; 一侧比包更早看见那份字节。
+    ; 编码由文件自己说：FF FE 是 UTF-16LE，EF BB BF 是 UTF-8 BOM，其余按 UTF-8。
     mov rsi, [last_addr]
-    lea rdi, [slurp_buf]
-    mov rcx, r9
-    cmp rcx, 2
-    jb .slurp_bytewise
+    mov rax, r9
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov rdi, rax
+    cmp r9, 2
+    jb .su_utf8
     cmp byte [rsi], 0xFF
-    jne .slurp_bytewise
+    jne .su_chk_utf8bom
     cmp byte [rsi + 1], 0xFE
-    jne .slurp_bytewise
-    add rsi, 2                      ; 跳过 BOM
-    sub rcx, 2
-    shr rcx, 1                      ; 码元数
-    cmp rcx, 255
-    jbe .slurp_words_len
-    mov rcx, 255                    ; 串的长度字段是一个 u16，而这一版的缓冲吃 255 个码元
-.slurp_words_len:
-    mov [rdi], cx
+    je .su_utf16
+.su_chk_utf8bom:
+    cmp r9, 3
+    jb .su_utf8
+    cmp byte [rsi], 0xEF
+    jne .su_utf8
+    cmp byte [rsi + 1], 0xBB
+    jne .su_utf8
+    cmp byte [rsi + 2], 0xBF
+    jne .su_utf8
+    add rsi, 3
+    sub r9, 3
+    jmp .su_utf8
+.su_utf16:
+    add rsi, 2
+    sub r9, 2
+    shr r9, 1
     xor r8, r8
-.slurp_word:
-    cmp r8, rcx
-    jae .slurp_done
+    xor r10, r10
+.su_u16_loop:
+    cmp r8, r9
+    jae .su_done
+    cmp r10, 65535
+    jae .su_done
     mov ax, [rsi + r8 * 2]
-    mov [rdi + 2 + r8 * 2], ax
+    mov [rdi + 2 + r10 * 2], ax
     inc r8
-    jmp .slurp_word
-.slurp_bytewise:
-    cmp rcx, 255
-    jbe .slurp_len_ok
-    mov rcx, 255                    ; 串的长度字段是一个 u16，而这一版的缓冲吃 255
-.slurp_len_ok:
-    mov [rdi], cx
+    inc r10
+    jmp .su_u16_loop
+.su_utf8:
     xor r8, r8
-.slurp_body:
-    cmp r8, rcx
-    jae .slurp_done
-    mov al, [rsi + r8]
-    movzx eax, al
-    mov [rdi + 2 + r8 * 2], ax
+    xor r10, r10
+.su_utf8_loop:
+    cmp r8, r9
+    jae .su_done
+    cmp r10, 65535
+    jae .su_done
+    movzx eax, byte [rsi + r8]
+    cmp eax, 0x80
+    jb .su_ascii
+    cmp eax, 0xC2
+    jb .su_bad
+    cmp eax, 0xDF
+    jbe .su_two
+    cmp eax, 0xEF
+    jbe .su_three
+    cmp eax, 0xF4
+    jbe .su_four
+    jmp .su_bad
+.su_ascii:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
     inc r8
-    jmp .slurp_body
-.slurp_done:
-    mov rax, 2                      ; 串
+    jmp .su_utf8_loop
+.su_two:
+    lea rcx, [r8 + 1]
+    cmp rcx, r9
+    jae .su_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .su_bad
+    cmp edx, 0xC0
+    jae .su_bad
+    and eax, 0x1F
+    shl eax, 6
+    and edx, 0x3F
+    or eax, edx
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 2
+    jmp .su_utf8_loop
+.su_three:
+    lea rcx, [r8 + 2]
+    cmp rcx, r9
+    jae .su_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .su_bad
+    cmp edx, 0xC0
+    jae .su_bad
+    movzx ecx, byte [rsi + r8 + 2]
+    cmp ecx, 0x80
+    jb .su_bad
+    cmp ecx, 0xC0
+    jae .su_bad
+    and eax, 0x0F
+    shl eax, 12
+    and edx, 0x3F
+    shl edx, 6
+    or eax, edx
+    and ecx, 0x3F
+    or eax, ecx
+    cmp eax, 0x800
+    jb .su_bad
+    cmp eax, 0xD800
+    jb .su_three_store
+    cmp eax, 0xDFFF
+    jbe .su_bad
+.su_three_store:
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 3
+    jmp .su_utf8_loop
+.su_four:
+    lea rcx, [r8 + 3]
+    cmp rcx, r9
+    jae .su_bad
+    movzx edx, byte [rsi + r8 + 1]
+    cmp edx, 0x80
+    jb .su_bad
+    cmp edx, 0xC0
+    jae .su_bad
+    movzx ecx, byte [rsi + r8 + 2]
+    cmp ecx, 0x80
+    jb .su_bad
+    cmp ecx, 0xC0
+    jae .su_bad
+    movzx r11d, byte [rsi + r8 + 3]
+    cmp r11d, 0x80
+    jb .su_bad
+    cmp r11d, 0xC0
+    jae .su_bad
+    and eax, 0x07
+    shl eax, 18
+    and edx, 0x3F
+    shl edx, 12
+    or eax, edx
+    and ecx, 0x3F
+    shl ecx, 6
+    or eax, ecx
+    and r11d, 0x3F
+    or eax, r11d
+    cmp eax, 0x10000
+    jb .su_bad
+    cmp eax, 0x10FFFF
+    ja .su_bad
+    cmp r10, 65533
+    jae .su_done
+    sub eax, 0x10000
+    mov edx, eax
+    shr edx, 10
+    add edx, 0xD800
+    mov [rdi + 2 + r10 * 2], dx
+    inc r10
+    and eax, 0x3FF
+    add eax, 0xDC00
+    mov [rdi + 2 + r10 * 2], ax
+    inc r10
+    add r8, 4
+    jmp .su_utf8_loop
+.su_bad:
+    mov word [rdi + 2 + r10 * 2], 0xFFFD
+    inc r10
+    inc r8
+    jmp .su_utf8_loop
+.su_done:
+    mov [rdi], r10w
+    mov rax, 2
     mov rdx, rdi
     call push_val
     inc rbx
@@ -25340,7 +25267,7 @@ nk_buf: dw 0, 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
-save_buf: times 512 db 0
+save_buf: times 2048 db 0
 save_name: times 132 dw 0
 save_len: dq 0
 last_write_sec: dq 0

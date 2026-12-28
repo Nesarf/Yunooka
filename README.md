@@ -1773,10 +1773,17 @@ split，把 HIREN 的相对路径映射成 α:/（`.` 是根），并补空元�
 docs/inner.txt，之后任何把 docs 目录页落盘的 save 都会把这次删除带到盘上，二趟的
 save survived 就找不到 inner.txt；写到 docs/sub 只落 docs/sub 的目录页，不碰 docs。
 
-诚实边界：HIREN 的 save / slurp 底层内置仍按低字节与 UTF-16LE 工作，非 ASCII 的 save
-内容仍会走样；write_text / read_text 已经走 UTF-8。真实时钟、按键事件到一行文本还没接；
-天气是离线样例；Lycoris 的同一入口未接。stage2 已到 320 扇区上限，下一格若再加 VM 代码，
-要先腾地方。
+文件层现在上下都走 UTF-8：save 把内容编成 UTF-8 落盘，slurp 按 BOM 与 UTF-8 解回
+UTF-16；write_text / read_text 已退成薄转发（→save / →slurp），所以 HIREN 的写读探针
+直接验的就是这两个底层内置。save_buf 扩到 2048 字节，单次内容仍限 511 码元。
+
+空间也抬开了：loader 加第六批（64 扇区到 0x40000），第二段上限从 320 抬到 384；
+删掉 write_text/read_text 里被转发取代的旧内联编解码后，第二段实占 322 扇区、余 62
+（31744 字节）。seed 仍在 0x70000，没有挪。
+
+诚实边界：真实时钟、按键事件到一行文本还没接；天气是离线样例；Lycoris 的同一入口未接；
+文件数据扇区在覆盖或删除后不回收；384 是到预读区 0x40000 之前的最后一格，再长要改
+预读区与种子的位置。
 
 ### 为什么当初写在盘上
 
