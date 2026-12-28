@@ -3147,3 +3147,25 @@ UTF-8，打「Yunooka: utf8 write 早啊」。tools/run.mjs 以这两行作为 u
 仍未接：boot/stage2.asm 的 Myon 还没有把一行交给 HIREN 的 lib/myon.hmoca 的包或内置；
 按键事件到一行文本那一段仍待定；四字节行只回问号，不给替身对。宿主口的编码通了，
 是下一格的前置，不是那一格本身。
+
+Myon 接入 HIREN 行协议：第一刀的量（2026-12-28，在 HIREN 侧测量）
+------------------------------------------------
+
+把 HIREN lib/myon.hmoca（连同 expr.hmoca、filecmd.hmoca、nl_core.hmoca）用 HMYR
+的 loader + 编译模块 + 合并程序编译，得到 67 个函数、6078 条指令、33120 字节的
+HMYRB 程序；没有全局常量。这个尺寸装得进盘，但 YNOK 的 exec 还跑不了它：
+
+操作码（HMYR 号）：已派发的有 常量/取/加/减/除/等/大等/索引/布尔/假跳/真跳/跳/
+返回/调内置/调函数/弃；缺失的有 赋值(1)、存(29)、字段(8)、大(11)、假跳留(15)、
+真跳留(17)、小等(18)、小(20)、余(21)、乘(22)、不等(23)、非(25)、记录(27)、组(31)。
+其中 YNOK 现有的 34=存 与 HMYR 的 29=存 不是同一个号，立即数长度也要一起对；
+HMYR 的全域取/存号是 10/33，YNOK 用的是 35/36（本入口没有全局，可以后补）。
+
+内置（HIREN 编译期实际调到）：len（已有）；chr、slice、str、floor、is_dir、to_int、
+ord、file_exists、read_dir、print、read_text、write_text、read_bytes、delete_file、
+split、argv 需要补或核对语义（同名 str 要先确认与 YNOK 的 str 不是两回事）。
+
+还有一层：file 类内置在 HIREN 里按当前工作目录解析，进了 YNOK 要落到盘上哪一棵
+目录还没定。下一步先把缺的操作码与值模型补到 YNOK VM，再补问候与绘图路径需要的
+内置；文件命令那一条等 VM 文件系统接口定下之后。判据应当是一条：一个 YNOK 包读
+一行，调用 MY_应答文本，整块应答出现在串口。
