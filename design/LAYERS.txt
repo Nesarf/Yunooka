@@ -3213,12 +3213,36 @@ read / list / check 的命令行在 HIREN 侧早就有，这一格把它们的 V
       字节做成数字元组成 HMYR 的元组；split 以单字符分隔（HIREN 只传换行）切成元组。
   二、路径映射：make_alpha_path 把 HIREN 的相对路径接上 α:/；单独的 `.` 映射到根。
       slurp / fs_open_path 的路径缓冲仍用 slurp_path。
-  三、补了两个值语义：组 0（空元组）必须是零元素元组而不是 null，否则 HIREN 排序里的
+  三、补了两个值语义：组 0（空元组）必须是零元素元组，不能写成 null，否则 HIREN 排序里的
       len(出) 会踩空；加 对两个元组做拼接，否则 新 + (项,) 会把指针当数加。
   四、验收：探针「读取 docs/note.txt」→ 意图 读文件 / 路径 docs/note.txt / 行数 1 /
       Yunooka subdirectory ok；「列出 docs 目录」→ 数量 4 与四条条目；「检查 hello.txt」
       → 类型 文件 / 字节 22。run.mjs 的 hiren成 一并要求这三段块，整套 exit 0。
 
-边界：write_text / delete_file 还没进 VM（所以 write / delete 两条命令未验）；
-real clock、按键行、Lycoris 仍未接；slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8
-文本在 VM 里仍会读错，read_text 的编码参数目前被忽略。
+边界（只读这一格）：write_text / delete_file 当时还没进 VM，下一节补上；real clock、
+按键行、Lycoris 仍未接；slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会
+读错，read_text 的编码参数目前被忽略。
+
+写文件与删文件（2026-12-28，同格再续）
+--------------------------------
+
+write / delete 也进了 VM：
+
+  一、write_text 两参（路径、内容）。复用了既有 save：先量内容的字符数存到 save_chars，
+      把内容压回栈、置 save_as_len、跳进 .op_save；.op_save 在成功（rdx 非零）时把
+      save_chars 交回，失败仍交 0，并在 .save_put 清零标志。普通 save 的 1/0 语义不变。
+      save 本身按最后一个斜杠拆父路径，能写 docs/sub 这样的多层父目录。
+  二、delete_file 一参，内置表直接指向 .op_remove：它按最后一个斜杠拆父目录，调
+      fs_delete，返回 1/0；HIREN 的 FC_删文 只认 1。remove 只改内存，不落盘。
+  三、探针用 docs/sub/hiren_note.txt：写（5 字）→ 写后检查（文件 / 5 字节）→ 删除
+      （成功）→ 删后再检查（错误 路径不存在）；加上宿主行、寒暄、读、列、检查，
+      HIREN 判据共九段块。run.mjs exit 0，二趟 save survived 也通过。
+  四、写路径放在 docs/sub，避开 docs：run_remove_test 先在内存里删掉 docs/inner.txt，
+      之后任何把 docs 目录页落盘的 save 都会把这次删除带到盘上，二趟的 save survived
+      就找不到 inner.txt。写到 docs/sub 只落 docs/sub 的目录页，不碰 docs。这是本轮
+      的教训：一次内存删除会被随后同目录的 save 持久化。
+
+边界：write 只验新建；覆盖写（HIREN 的「覆盖写入」）会走 save，而 fs_write_file 只找
+空槽新建，同名的第二次会造出第二条同名条目，未验；delete_file 走 remove 只改内存、不落盘，
+重启后文件会回来；save 只压 UTF-16 码元的低字节，非 ASCII 内容会走样；slurp 仍只认
+UTF-16LE（BOM）与单字节文本，UTF-8 读取仍会错。real clock、按键行、Lycoris 未接。

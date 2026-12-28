@@ -1757,11 +1757,21 @@ chr/ord/slice/floor 内置，并把每帧从 8 槽扩到 36 槽、帧深到 12�
 只读文件命令也已经接上：VM 加 read_text / file_exists / is_dir / read_dir / read_bytes /
 split，把 HIREN 的相对路径映射成 α:/（`.` 是根），并补空元组与元组拼接。探针
 「读取 docs/note.txt」「列出 docs 目录」「检查 hello.txt」分别得到读文件、列目录、测试
-三段块（内容、数量 4、字节 22）；整套 run.mjs exit 0。
+三段块（内容、数量 4、字节 22）。
 
-诚实边界：时钟是钉住的，按键事件到一行文本还没有接，write / delete 的 file 命令还没接
-（文件写入与删除留在下一格），天气是离线样例；Lycoris 的同一入口未接。另外 slurp 只认
-UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会读错。
+写与删现在也接上了：write_text 包在既有 save 上，把它 1/0 的成功标志换回字符数；
+delete_file 直接指向既有 remove（1/0）。探针用 docs/sub/hiren_note.txt：写 5 字 →
+写后检查 5 字节 → 删除 → 删后再检查报路径不存在，共四段；连同宿主行、寒暄、读、列、
+检查一共九段块，run.mjs exit 0，二趟 save survived 也仍然成立。
+
+写路径放在 docs/sub，避开 docs，是这一格的教训：run_remove_test 先在内存里删掉
+docs/inner.txt，之后任何把 docs 目录页落盘的 save 都会把这次删除带到盘上，二趟的
+save survived 就找不到 inner.txt；写到 docs/sub 只落 docs/sub 的目录页，不碰 docs。
+
+诚实边界：write 只验新建；覆盖写会造出同名条目（未验）。delete_file 走 remove，只改内存、
+不落盘，重启后文件会回来。save 只把 UTF-16 码元的低字节压成文件字节，非 ASCII 内容会走样。
+slurp 只认 UTF-16LE（BOM）与单字节文本，UTF-8 文本在 VM 里仍会读错。真实时钟、按键事件到
+一行文本还没接；天气是离线样例；Lycoris 的同一入口未接。
 
 ### 为什么当初写在盘上
 

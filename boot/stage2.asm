@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 315
+stage2_sectors equ 317
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4432,6 +4432,18 @@ exec:
     inc rbx
     jmp .loop
 
+.op_write_text:
+    cmp r14, 2
+    jne .builtin_unknown
+    call pop_val                    ; 内容
+    mov rsi, rdx
+    movzx eax, word [rsi]
+    mov [save_chars], rax
+    mov rax, 2
+    call push_val
+    mov qword [save_as_len], 1
+    jmp .op_save
+
 .op_remove:
     ; 一参：路径。回来一个数：1 删掉 / 0 没有。
     ;
@@ -4665,6 +4677,15 @@ exec:
 .save_fail:
     xor edx, edx                    ; 0.0 的位模式是全零
 .save_put:
+    cmp qword [save_as_len], 0
+    je .save_plain
+    test rdx, rdx
+    jz .save_plain
+    mov rax, [save_chars]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+.save_plain:
+    mov qword [save_as_len], 0
     mov rax, 1                      ; 种类：数
     call push_val
     inc rbx
@@ -14531,6 +14552,46 @@ run_myon_hiren_test:
     call puts64
     call .ask
     mov rsi, line_hiren_check_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_write
+    call slice_copy
+    mov rsi, line_hiren_write_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_write_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_check2
+    call slice_copy
+    mov rsi, line_hiren_check2_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_check2_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_delete
+    call slice_copy
+    mov rsi, line_hiren_delete_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_delete_tail
+    call puts64
+
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe_check2
+    call slice_copy
+    mov rsi, line_hiren_miss_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_miss_tail
     call puts64
 
     mov rax, [hiren_save_line]
@@ -24919,6 +24980,8 @@ split_seglen: dq 0
 split_ch: dq 0
 tcat_out: dq 0
 tcat_len: dq 0
+save_as_len: dq 0
+save_chars: dq 0
 rd_list_sector: dq 0
 rd_entries: dq 0
 rd_tuple: dq 0
@@ -25097,6 +25160,8 @@ bi_name_is_dir: dw 0x0069, 0x0073, 0x005F, 0x0064, 0x0069, 0x0072
 bi_name_split: dw 0x0073, 0x0070, 0x006C, 0x0069, 0x0074
 bi_name_read_dir: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0064, 0x0069, 0x0072
 bi_name_read_bytes: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0062, 0x0079, 0x0074, 0x0065, 0x0073
+bi_name_write_text: dw 0x0077, 0x0072, 0x0069, 0x0074, 0x0065, 0x005F, 0x0074, 0x0065, 0x0078, 0x0074
+bi_name_delete_file: dw 0x0064, 0x0065, 0x006C, 0x0065, 0x0074, 0x0065, 0x005F, 0x0066, 0x0069, 0x006C, 0x0065
 builtin_table:
     dq 3
     dq bi_name_len
@@ -25206,6 +25271,12 @@ dq exec.op_str
     dq 10
     dq bi_name_read_bytes
     dq exec.op_read_bytes
+    dq 10
+    dq bi_name_write_text
+    dq exec.op_write_text
+    dq 11
+    dq bi_name_delete_file
+    dq exec.op_remove
     dq 0
     dq 0
     dq 0
@@ -25722,6 +25793,14 @@ line_hiren_list_head: db "Yunooka: hiren list begin", 13, 10, 0
 line_hiren_list_tail: db "Yunooka: hiren list end", 13, 10, 0
 line_hiren_check_head: db "Yunooka: hiren check begin", 13, 10, 0
 line_hiren_check_tail: db "Yunooka: hiren check end", 13, 10, 0
+line_hiren_write_head: db "Yunooka: hiren write begin", 13, 10, 0
+line_hiren_write_tail: db "Yunooka: hiren write end", 13, 10, 0
+line_hiren_check2_head: db "Yunooka: hiren check2 begin", 13, 10, 0
+line_hiren_check2_tail: db "Yunooka: hiren check2 end", 13, 10, 0
+line_hiren_delete_head: db "Yunooka: hiren delete begin", 13, 10, 0
+line_hiren_delete_tail: db "Yunooka: hiren delete end", 13, 10, 0
+line_hiren_miss_head: db "Yunooka: hiren miss begin", 13, 10, 0
+line_hiren_miss_tail: db "Yunooka: hiren miss end", 13, 10, 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0
@@ -25731,6 +25810,9 @@ hiren_probe: db 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
 hiren_probe_read: db 0xE8, 0xAF, 0xBB, 0xE5, 0x8F, 0x96, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 hiren_probe_list: db 0xE5, 0x88, 0x97, 0xE5, 0x87, 0xBA, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x20, 0xE7, 0x9B, 0xAE, 0xE5, 0xBD, 0x95, 10, 0
 hiren_probe_check: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2E, 0x74, 0x78, 0x74, 10, 0
+hiren_probe_write: db 0xE5, 0x86, 0x99, 0xE6, 0x96, 0x87, 0xE4, 0xBB, 0xB6, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 10, 0
+hiren_probe_check2: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
+hiren_probe_delete: db 0xE5, 0x88, 0xA0, 0xE9, 0x99, 0xA4, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 line_myon_px: db "Yunooka: myon px ", 0
 line_myon_missing: db "Yunooka: no myon.hmtn", 13, 10, 0
 line_myon_bad: db "Yunooka: myon bad magic", 13, 10, 0
