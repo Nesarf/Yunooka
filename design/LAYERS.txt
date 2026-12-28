@@ -3120,8 +3120,30 @@ HIREN 的 lib/myon.hmoca 现在把一条输入文本变成一个 {码, 文} 记�
 MY_应答码 是它的两个入口，和 Myon 已经有的 readline / write 两条宿主口对得上。
 lib/nl.hmoca 是该块的命令行外壳；开发机上的宿主原型是 HIREN 的 tools/myon.mjs
 （stdin 每行 → myon> 回声 + 一整块应答）。命令注册表现有 greet / plot /
-list / read 四条。
+list / read / write 五条。
 
 这一侧仍然没接：boot/stage2.asm 里的 Myon 本体没有改，还没有 HMYR 包或内置把
 一行交给 lib/myon.hmoca；按键事件到一行文本的那一段也没有接。所以这一条只把
 「包那一侧交什么形状」定下来了 —— 宿主那一侧仍是下一格。
+
+Myon 宿主口的 UTF-8（2026-12-28，这一侧）
+------------------------------------------------
+
+之前的内置 write 只送码元低字节，超过 0xFF 的码元一律打成问号；readline / readslice
+则把 UTF-8 字节按「一字节一个码元」抄给包。中文因此进不了 Myon，也出不去。
+
+现在补上两条：op_write 不再自己循环，改调 exec 内的 emit_utf8 助手 —— 长度前缀不变，
+BMP 码元编成 1/2/3 字节，代理对编成 4 字节，孤立代理回问号；换行仍是一个 0x0A 字节。
+slice_copy 则把宿主行当 UTF-8 解码：1/2/3 字节给一个 BMP 码元，非法序列与四字节序列
+给问号并前进一个字节（行输入只支持到 BMP），继续按 rl_pos 的字节游标分段、按 rl_want
+的码元数封顶。myon_line 的 255 码元上限不变。
+
+判据：run_utf8_test 在开机主链上（run_slice_test 之后）把 UTF-8 的「早啊」（E6 97 A9
+E5 95 8A）挂到 sh_line_ptr，经 slice_copy 得长度 2、码元 65E9 554A，打
+「Yunooka: utf8 read ok」；再把 UTF-16 的「早啊」交给 exec.emit_utf8，串口上是同一段
+UTF-8，打「Yunooka: utf8 write 早啊」。tools/run.mjs 以这两行作为 utf8成 判据，并入
+「其余」清单。第二段长到 260 扇区（stage2_sectors 从 258 改为 260），仍在 320 的上限内。
+
+仍未接：boot/stage2.asm 的 Myon 还没有把一行交给 HIREN 的 lib/myon.hmoca 的包或内置；
+按键事件到一行文本那一段仍待定；四字节行只回问号，不给替身对。宿主口的编码通了，
+是下一格的前置，不是那一格本身。

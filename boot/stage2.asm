@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 258
+stage2_sectors equ 260
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1205,6 +1205,8 @@ long_entry:
     call run_remove_test
     ; 第九个函数：把一行八个字符按 3、2、3、3 分四次取，验游标真的在前进。
     call run_slice_test
+    ; 第九个半：UTF-8 的读写各走一遍（宿主口的「一行中文进、一段中文出」）。
+    call run_utf8_test
     ; 第十个：裸机基础库。C 写的代码在这个核上真的被调到 —— 装载与调用约定一起验。
     call run_base_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
@@ -2428,15 +2430,74 @@ slice_copy:
 .loop:
     cmp rcx, [rl_want]
     jae .done
-    mov al, [rsi + r8]
+    movzx eax, byte [rsi + r8]
     test al, al
     jz .done
     cmp al, 10
     je .done
-    movzx eax, al
+    ; UTF-8 → UTF-16。BMP 的 1/2/3 字节给一个码元；四字节与非法序列给问号并
+    ; 前进一个字节（这一版的行输入只支持到 BMP；替身字符以后再单独做）。
+    cmp al, 0x80
+    jb .one
+    mov r9d, eax
+    and r9d, 0xE0
+    cmp r9d, 0xC0
+    je .two
+    mov r9d, eax
+    and r9d, 0xF0
+    cmp r9d, 0xE0
+    je .three
+    jmp .bad
+.one:
+    inc r8
+    jmp .store
+.two:
+    movzx r10d, byte [rsi + r8 + 1]
+    mov r9d, r10d
+    and r9d, 0xC0
+    cmp r9d, 0x80
+    jne .bad
+    and eax, 0x1F
+    shl eax, 6
+    and r10d, 0x3F
+    or eax, r10d
+    cmp eax, 0x80
+    jb .bad
+    add r8, 2
+    jmp .store
+.three:
+    movzx r10d, byte [rsi + r8 + 1]
+    mov r9d, r10d
+    and r9d, 0xC0
+    cmp r9d, 0x80
+    jne .bad
+    movzx r11d, byte [rsi + r8 + 2]
+    mov r9d, r11d
+    and r9d, 0xC0
+    cmp r9d, 0x80
+    jne .bad
+    and eax, 0x0F
+    shl eax, 12
+    and r10d, 0x3F
+    shl r10d, 6
+    or eax, r10d
+    and r11d, 0x3F
+    or eax, r11d
+    cmp eax, 0x800
+    jb .bad
+    cmp eax, 0xD800
+    jb .three_ok
+    cmp eax, 0xDFFF
+    jbe .bad
+.three_ok:
+    add r8, 3
+    jmp .store
+.bad:
+    mov eax, '?'
+    inc r8
+.store:
     mov [rdi + 2 + rcx * 2], ax
     inc rcx
-    inc r8
     jmp .loop
 .done:
     mov [rdi], cx                   ; u16 长度
@@ -2820,33 +2881,116 @@ exec:
 .op_write:
     cmp r14, 1
     jne .builtin_unknown
-    ; write：把那一串码元打出去，再换行。
+    ; write：把那一串码元按 UTF-8 打出去，再换行。
     ;
-    ; 串在包里是 UTF-16 码元，而串口只送 8 位，所以取低字节。这一版不处理非 ASCII：
-    ; 一个码元超过 0xFF 时打出来的是一个问号，而不是一个错位的字节 —— 那比默默送出
-    ; 半个字符好，因为它至少看得出来「这里有个字没能打出来」。
+    ; 串在包里是 UTF-16 码元，而串口只送 8 位。旧写法只送低字节，超过 0xFF 的
+    ; 码元打成问号，中文因此变成一串问号。现在交给 emit_utf8：BMP 码元编成
+    ; 1/2/3 字节，代理对编成 4 字节，孤立代理给问号。
     call pop_val
     mov rsi, rdx
-    movzx ecx, word [rsi]
-    add rsi, 2
-.wr_loop:
-    test ecx, ecx
-    jz .wr_done
-    lodsw
-    cmp ax, 0xFF
-    jbe .wr_out
-    mov al, '?'
-.wr_out:
-    call putc64
-    dec ecx
-    jmp .wr_loop
-.wr_done:
+    call .emit_utf8
     call put_nl64
     xor eax, eax                    ; 空
     xor edx, edx
     call push_val
     inc rbx
     jmp .loop
+
+; emit_utf8：rsi 指向「u16 长度 + UTF-16 码元」串，把它写成 UTF-8 到串口。
+; 只用 rax、rcx、rdx、rsi、r8 作易失；rbx、r12..r15 不动。
+.emit_utf8:
+    movzx ecx, word [rsi]
+    add rsi, 2
+.eu_loop:
+    test ecx, ecx
+    jz .eu_done
+    movzx eax, word [rsi]
+    add rsi, 2
+    dec ecx
+    cmp eax, 0xD800
+    jb .eu_enc
+    cmp eax, 0xDBFF
+    ja .eu_check_low
+    test ecx, ecx
+    jz .eu_q
+    movzx r9d, word [rsi]
+    cmp r9d, 0xDC00
+    jb .eu_q
+    cmp r9d, 0xDFFF
+    ja .eu_q
+    add rsi, 2
+    dec ecx
+    sub eax, 0xD800
+    shl eax, 10
+    sub r9d, 0xDC00
+    add eax, r9d
+    add eax, 0x10000
+    jmp .eu_enc
+.eu_check_low:
+    cmp eax, 0xDC00
+    jb .eu_enc
+    cmp eax, 0xDFFF
+    ja .eu_enc
+.eu_q:
+    mov eax, '?'
+    call putc64
+    jmp .eu_loop
+.eu_enc:
+    cmp eax, 0x7F
+    jbe .eu_one
+    cmp eax, 0x7FF
+    jbe .eu_two
+    cmp eax, 0xFFFF
+    jbe .eu_three
+    mov r8d, eax
+    shr eax, 18
+    or eax, 0xF0
+    call putc64
+    mov eax, r8d
+    shr eax, 12
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    mov eax, r8d
+    shr eax, 6
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    mov eax, r8d
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    jmp .eu_loop
+.eu_one:
+    call putc64
+    jmp .eu_loop
+.eu_two:
+    mov r8d, eax
+    shr eax, 6
+    or eax, 0xC0
+    call putc64
+    mov eax, r8d
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    jmp .eu_loop
+.eu_three:
+    mov r8d, eax
+    shr eax, 12
+    or eax, 0xE0
+    call putc64
+    mov eax, r8d
+    shr eax, 6
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    mov eax, r8d
+    and eax, 0x3F
+    or eax, 0x80
+    call putc64
+    jmp .eu_loop
+.eu_done:
+    ret
 
 .op_readline:
     cmp r14, 0
@@ -8114,6 +8258,49 @@ idt_common:
 ; 为什么不能靠包来验：主机送键四十毫秒一个，一条判据只送得动八十来个字符，
 ; 在那种行上 255 那一段永远给不满，于是「写死 255」与「按参数取」读数一样。
 ; 段长三才把它们分开，而段长三是宿主自己给的，不必请一个包来要。
+; ---- run_utf8_test：UTF-8 宿主口的读写判据 ----
+;
+; 读：把 UTF-8 的「早啊」（E6 97 A9 E5 95 8A）挂到 sh_line_ptr 上，经 slice_copy
+; 应得两个码元 65E9 554A；写：把 UTF-16 的「早啊」交给 emit_utf8，串口上应出现
+; 同一段 UTF-8 字节。旧实现把码元低字节直接送串口，中文一律变成问号。
+run_utf8_test:
+    mov rax, [sh_line_ptr]
+    push rax
+    lea rax, [utf8_probe]
+    mov [sh_line_ptr], rax
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    call slice_copy
+    pop rax
+    mov [sh_line_ptr], rax
+    mov qword [rl_pos], 0
+    mov rsi, line_utf8_head
+    call puts64
+    movzx eax, word [myon_line]
+    cmp eax, 2
+    jne .bad
+    movzx eax, word [myon_line + 2]
+    cmp eax, 0x65E9
+    jne .bad
+    movzx eax, word [myon_line + 4]
+    cmp eax, 0x554A
+    jne .bad
+    mov rsi, line_utf8_read_ok
+    call puts64
+    jmp .write
+.bad:
+    mov rsi, line_utf8_read_bad
+    call puts64
+.write:
+    mov rsi, line_utf8_head
+    call puts64
+    mov rsi, line_utf8_write_head
+    call puts64
+    lea rsi, [utf8_units]
+    call exec.emit_utf8
+    call put_nl64
+    ret
+
 run_slice_test:
     mov rsi, line_slice_head
     call puts64
@@ -23806,6 +23993,13 @@ fs_baselib_name: dw 0x0062, 0x0061, 0x0073, 0x0065, 0x006C, 0x0069, 0x0062, 0x00
 ; C 那一侧要的是 UTF-8 字节，不是码元 —— 而这正好也是 baselib_utf8_to_utf16 要转的东西。
 probe_abc: db "abc", 0
 slice_probe: db "filesabc", 0
+; UTF-8 的「早啊」与对应的 UTF-16 串；只用十六进制写，免得源文件编码参与。
+utf8_probe: db 0xE6, 0x97, 0xA9, 0xE5, 0x95, 0x8A, 0
+utf8_units: dw 2, 0x65E9, 0x554A
+line_utf8_head: db "Yunooka: utf8 ", 0
+line_utf8_read_ok: db "read ok", 13, 10, 0
+line_utf8_read_bad: db "read bad", 13, 10, 0
+line_utf8_write_head: db "write ", 0
 line_prog_remove_bad: db "Yunooka: prog remove missing", 13, 10, 0
 fs_docs_name: dw 0x0064, 0x006F, 0x0063, 0x0073
 fs_late_name: dw 0x006C, 0x0061, 0x0074, 0x0065, 0x002E, 0x0074, 0x0078, 0x0074, 0
