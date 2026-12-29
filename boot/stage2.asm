@@ -1046,6 +1046,10 @@ long_entry:
     ; 都会先把它吃掉（实测：移窗那一次的等待拿走了它，而它恰好也是右键的码，所以窗口
     ; 真的挪了，只是判据没看在它身上）。
     call run_mbox_live_test
+    ; 同级：键盘送一次、信箱送一次，同一个窗口两趟读数应相同。
+    ; 它自己安排队头（先 63、再 5），后面的 type2 测试又会把队头与基准摆回第 4 扇区，
+    ; 所以不会吃掉后面那条消息。信箱测试已经报过 mbox ready，宿主此时会看 same ready 送键。
+    call run_same_test
     ; 同级：同一个窗口被两条路各操作一次 —— 这一格挂起过一轮，等的正是刚刚落地的时钟。
     ;
     ; 挂起时挡路的是：两趟必须由两条不同的路送，而第一趟的键盘键要靠宿主「看到握手之后
@@ -1086,7 +1090,8 @@ long_entry:
     ;
     ; 而它把别的判据推红了：这一条会消耗信箱里的一条消息（它自己换队头），于是后面那几条
     ; 拿不到它们等的那一条。一条不挂链的测试照样能弄坏链上的东西 —— 这是它的第二个理由。
-    ; 暂摘 run_same_test —— 五次挂起都排不掉（最后一条候选在 VBox 那一侧），且它会吃掉信箱里的一条消息
+    ; 历史记录：当时暂摘了 run_same_test —— 五次挂起都排不掉，且它会吃掉信箱里的一条消息。
+    ; 本轮已把它接回（见上面的 call）：真正的原因是宿主门控与过短的等键预算，不是键盘路不可用。
 
     ; 日志捞到了，而它给出的答案是决定性的：/PDM/Queue/Keyboard/Insert 是 0 calls ——
     ; 整趟运行里虚拟机的键盘队列一次插入都没有。所以宿主那些返回 0 的调用没有落成键，
@@ -1103,7 +1108,7 @@ long_entry:
     ; 而打开它之后 vbox.log 仍然没被留下：这一趟在中途就红了，没走到复制那一步。红的原因
     ; 已知 —— 这一条会消耗信箱里的一条消息。这一次临时打开，只为了让虚拟机的键盘队列
     ; 计数里出现一次真正的注入；判据仍然不挂链，红就红。
-    ; 暂摘 run_same_test —— 同上那一处；这一趟只是为了读 VBox 的键盘队列计数，不为判据
+    ; 历史记录：上面这一趟曾只为读 VBox 的键盘队列计数，不为判据；同级现已挂回主链。
     ; 移窗：方向键从键盘进来，策略在包里，窗口自己走。
     call run_prog_move_test
     ; 事件行：一次按键成为一行带源与目标的记录。
@@ -13672,6 +13677,11 @@ run_prog_move_test:
     call .reset_and_run
 
     ; 三、第一次握手与第一次按键
+    ; 两次都要经过宿主：宿主每 150 毫秒读一次串口，VBoxManage 自己还要几十到一百多毫秒，
+    ; 再加松开键的 120 毫秒。默认的 6e8（约 0.21 秒）能把第二趟卡在超时上，所以这里
+    ; 与同级那一格一样把预算加到 4e9；一旦有键就立刻返回，不拖慢成功的那一趟。
+    mov rax, 4000000000
+    mov [wait_budget], rax
     mov rsi, line_move_ready
     call puts64
     call wait_arrow
@@ -13681,6 +13691,7 @@ run_prog_move_test:
     mov rsi, line_move_again
     call puts64
     call wait_arrow
+    mov qword [wait_budget], wait_ticks
     call .send_key
 
     ; 五、三点
@@ -13878,11 +13889,16 @@ run_event_line_test:
 
     ; 二、握手。串口只能往外说，所以「现在轮到按键了」必须由客人机自己报 —— 与移窗那一格
     ;    同一个理由：靠时间猜的话，送早了键还在缓冲里、送晚了这一格已经超时。
+    ;    这一格的宿主送键夹在前一格松开键的 120 毫秒与下一轮串口轮询之间，默认预算容易
+    ;    在键落地之前烧完，所以与移窗、同级一样临时加到 4e9。
+    mov rax, 4000000000
+    mov [wait_budget], rax
     mov rsi, line_event_ready
     call puts64
 
     ; 三、等一个方向键。等不到时 wait_arrow 交回 0，于是 payload 会是零，判据红。
     call wait_arrow
+    mov qword [wait_budget], wait_ticks
     mov r15, rax
 
     ; 四、一行事件。源与目标各自从全局读回来，所以这一行证明那两个字段有来处。
@@ -13938,9 +13954,12 @@ run_event_reject_test:
     mov rax, 0x4000000000000000      ; 2.0
     mov [global_vals + 27 * 8], rax
 
+    mov rax, 4000000000
+    mov [wait_budget], rax
     mov rsi, line_reject_ready
     call puts64
     call wait_arrow
+    mov qword [wait_budget], wait_ticks
     mov r15, rax
     call arbitrate
 
@@ -13949,9 +13968,12 @@ run_event_reject_test:
     mov rax, 0x4000000000000000      ; 2.0
     mov [global_vals + 26 * 8], rax
 
+    mov rax, 4000000000
+    mov [wait_budget], rax
     mov rsi, line_reject_again
     call puts64
     call wait_arrow
+    mov qword [wait_budget], wait_ticks
     mov r15, rax
     jmp arbitrate
 
@@ -13995,9 +14017,12 @@ run_event_unbound_test:
     mov rax, 0x4000000000000000      ; 2.0
     mov [global_vals + 26 * 8], rax
 
+    mov rax, 4000000000
+    mov [wait_budget], rax
     mov rsi, line_unbound_ready
     call puts64
     call wait_arrow
+    mov qword [wait_budget], wait_ticks
     mov r15, rax
     jmp arbitrate
 
