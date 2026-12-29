@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 324
+stage2_sectors equ 327
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1050,6 +1050,8 @@ long_entry:
     ; 它自己安排队头（先 63、再 5），后面的 type2 测试又会把队头与基准摆回第 4 扇区，
     ; 所以不会吃掉后面那条消息。信箱测试已经报过 mbox ready，宿主此时会看 same ready 送键。
     call run_same_test
+    ; 每源一个焦点：源 1 的键盘键挪第一窗口，源 5 的信箱键挪第二窗口。
+    call run_focus_test
     ; 同级：同一个窗口被两条路各操作一次 —— 这一格挂起过一轮，等的正是刚刚落地的时钟。
     ;
     ; 挂起时挡路的是：两趟必须由两条不同的路送，而第一趟的键盘键要靠宿主「看到握手之后
@@ -13677,6 +13679,11 @@ run_prog_move_test:
     call .reset_and_run
 
     ; 三、第一次握手与第一次按键
+    ; 这一格直接调 keymove，不经过仲裁，所以焦点 2（第二窗口）在这里写明；否则它会
+    ; 沿用上一格留下的 target（同级那一格是 3），读起来像「窗口自己知道该挪哪个」。
+    mov qword [global_kinds + 27 * 8], 1
+    mov rax, 0x4000000000000000      ; 2.0
+    mov [global_vals + 27 * 8], rax
     ; 两次都要经过宿主：宿主每 150 毫秒读一次串口，VBoxManage 自己还要几十到一百多毫秒，
     ; 再加松开键的 120 毫秒。默认的 6e8（约 0.21 秒）能把第二趟卡在超时上，所以这里
     ; 与同级那一格一样把预算加到 4e9；一旦有键就立刻返回，不拖慢成功的那一趟。
@@ -13813,6 +13820,24 @@ bind_source:
 .none:
     ret
 
+; 把一个源的焦点指向某个窗口。输入 rdi = 源 id，rsi = 窗口 id。
+;
+; 与 bind_source 一样按源 id 找下标：焦点属于源，不属于一次事件。找不到那个源就
+; 什么都不做 —— 先登记、再设焦点，与「先有身份、再有窗口」是同一顺序。
+set_source_focus:
+    xor rcx, rcx
+.scan:
+    cmp rcx, 4
+    jae .none
+    cmp qword [src_registry + rcx * 8], rdi
+    je .put
+    inc rcx
+    jmp .scan
+.put:
+    mov [src_focus + rcx * 8], rsi
+.none:
+    ret
+
 ; 打一行事件。输入 r15 = 负载，源与目标从全局 26 / 27 读。
 ;
 ; 它只管形状，不管该不该打 —— 判断在 arbitrate 里。这六条指令是上一格原样搬来的，
@@ -13862,6 +13887,13 @@ arbitrate:
     ; 找到这一格，接着问它有没有主人。绑定的操作员 id 写在同一个下标上，0 是空位。
     cmp qword [src_bind + rcx * 8], 0
     je .unbound
+    ; 源的身份与绑定都过了，才取它的焦点：焦点属于这个源，而事件行的 target 就是
+    ; 它当前指向的窗口。0 表示还没设，仍然照原样发射 target=0。
+    mov rax, [src_focus + rcx * 8]
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    mov qword [global_kinds + 27 * 8], 1
+    mov [global_vals + 27 * 8], rax
     jmp emit_event
 .unbound:
     mov r11, line_input_unbound
@@ -13937,6 +13969,10 @@ run_event_reject_test:
     mov qword [src_bind + 1 * 8], 0
     mov qword [src_bind + 2 * 8], 0
     mov qword [src_bind + 3 * 8], 0
+    mov qword [src_focus + 0 * 8], 0
+    mov qword [src_focus + 1 * 8], 0
+    mov qword [src_focus + 2 * 8], 0
+    mov qword [src_focus + 3 * 8], 0
 
     ; 二、只登记 1 号源，并把它绑给操作员 1。2 号故意两样都没有 —— 它就是下一半的被拒者。
     mov rdi, 1
@@ -13944,15 +13980,16 @@ run_event_reject_test:
     mov rdi, 1
     mov rsi, 1
     call bind_source
+    mov rdi, 1
+    mov rsi, 2
+    call set_source_focus
 
     ; 三、源 1、焦点窗口 2，与上一格同一组全局。这一次走仲裁，所以它同时也验了
-    ;    「登记过的源照旧放行」—— 少了这一半，一个永远拒绝的实现也能过。
+    ;    「登记过的源照旧放行」—— 少了这一半，一个永远拒绝的实现也能过。焦点不再手写，
+    ;    而是从 src_focus 里按源 1 取出来。
     mov qword [global_kinds + 26 * 8], 1
     mov rax, 0x3FF0000000000000      ; 1.0
     mov [global_vals + 26 * 8], rax
-    mov qword [global_kinds + 27 * 8], 1
-    mov rax, 0x4000000000000000      ; 2.0
-    mov [global_vals + 27 * 8], rax
 
     mov rax, 4000000000
     mov [wait_budget], rax
@@ -14002,6 +14039,10 @@ run_event_unbound_test:
     mov qword [src_bind + 1 * 8], 0
     mov qword [src_bind + 2 * 8], 0
     mov qword [src_bind + 3 * 8], 0
+    mov qword [src_focus + 0 * 8], 0
+    mov qword [src_focus + 1 * 8], 0
+    mov qword [src_focus + 2 * 8], 0
+    mov qword [src_focus + 3 * 8], 0
 
     ; 二、登记 1 与 2 两个源，只把 1 号绑给操作员 1。2 号是这一格的主角：有名字，没有主人。
     mov rdi, 1
@@ -14457,16 +14498,20 @@ run_mbox_live_test:
     mov qword [src_bind + 1 * 8], 0
     mov qword [src_bind + 2 * 8], 0
     mov qword [src_bind + 3 * 8], 0
+    mov qword [src_focus + 0 * 8], 0
+    mov qword [src_focus + 1 * 8], 0
+    mov qword [src_focus + 2 * 8], 0
+    mov qword [src_focus + 3 * 8], 0
     mov rdi, 5
     call register_source
     mov rdi, 5
     mov rsi, 1
     call bind_source
 
-    ; 二、焦点窗口 2。
-    mov qword [global_kinds + 27 * 8], 1
-    mov rax, 0x4000000000000000      ; 2.0
-    mov [global_vals + 27 * 8], rax
+    ; 二、焦点窗口 2：源 5 的焦点表里写 2，仲裁时再取出来写进事件行的 target。
+    mov rdi, 5
+    mov rsi, 2
+    call set_source_focus
 
     ; 三、握手：宿主看到这一行，就把信箱盘上的序列号加一。
     mov rsi, line_mbox_ready
@@ -14545,6 +14590,10 @@ run_same_test:
     mov qword [src_bind + 1 * 8], 0
     mov qword [src_bind + 2 * 8], 0
     mov qword [src_bind + 3 * 8], 0
+    mov qword [src_focus + 0 * 8], 0
+    mov qword [src_focus + 1 * 8], 0
+    mov qword [src_focus + 2 * 8], 0
+    mov qword [src_focus + 3 * 8], 0
     mov rdi, 1
     call register_source
     mov rdi, 1
@@ -14557,10 +14606,14 @@ run_same_test:
     call bind_source
 
     ; 三、焦点窗口记成 3。这是一个别处不用的编号，于是判据能在整份串口里认出这两行
-    ;    事件，而不用按位置去切 —— 按位置切的东西，加一行就会错位。
-    mov qword [global_kinds + 27 * 8], 1
-    mov rax, 0x4008000000000000      ; 3.0
-    mov [global_vals + 27 * 8], rax
+    ;    事件，而不用按位置去切 —— 按位置切的东西，加一行就会错位。两条源各写一格，
+    ;    而事件行里的 3 是仲裁按源从表里取出来的。
+    mov rdi, 1
+    mov rsi, 3
+    call set_source_focus
+    mov rdi, 5
+    mov rsi, 3
+    call set_source_focus
 
     ; 四、源先设成 1。键盘那一路不改源（它只管键），所以这一趟是谁，得由这里说。
     mov qword [global_kinds + 26 * 8], 1
@@ -14692,6 +14745,197 @@ run_same_test:
     jmp exec
 .missing:
     mov rsi, line_same_nopkg
+    call puts64
+    ret
+
+; ======================================================================
+; 每源一个焦点：两个源各自把方向键送进不同的窗口
+; ======================================================================
+;
+; 判据取自 design/INPUT.txt 第十二节第九条：两个源各自送一个方向键，两个窗口各自动一个。
+; 这一格用两条真的不同的路：源 1 是 8042 键盘（宿主送键），源 5 是信箱（盘上的第 5 个扇区）。
+; 源 1 的焦点表写 1（第一窗口），源 5 写 2（第二窗口）；仲裁按源取出焦点写进 target，
+; 包里的 keymove 再按 target 选窗口 —— 两个窗口各动一次，四个点就能验出来。
+run_focus_test:
+    mov rdi, 1024
+    call fs_load
+    mov [fs_buf], rsi
+    mov rax, [fs_buf]
+    mov r14d, [rax + 12]
+    mov r8, fs_prog_name
+    mov r9, 9
+    mov rsi, r14
+    call fs_lookup
+    test rax, rax
+    jz .missing
+    mov rdi, r15
+    call fs_load
+    mov r14, rsi
+    mov [pkg_base], r14
+
+    ; 一、清屏，画第一窗口 (100,60) 200x90。
+    xor dl, dl
+    call clear_screen
+    mov qword [global_kinds + 10 * 8], 1
+    mov rax, 0x4059000000000000      ; 100.0
+    mov [global_vals + 10 * 8], rax
+    mov qword [global_kinds + 11 * 8], 1
+    mov rax, 0x404E000000000000      ; 60.0
+    mov [global_vals + 11 * 8], rax
+    mov qword [global_kinds + 7 * 8], 1
+    mov rax, 0x4069000000000000      ; 200.0
+    mov [global_vals + 7 * 8], rax
+    mov qword [global_kinds + 8 * 8], 1
+    mov rax, 0x4056800000000000      ; 90.0
+    mov [global_vals + 8 * 8], rax
+    mov qword [global_kinds + 9 * 8], 1
+    mov qword [global_vals + 9 * 8], 0
+    mov qword [global_kinds + 4 * 8], 1
+    mov qword [global_vals + 4 * 8], 0
+    mov rdi, name_redraw
+    mov r8, 6
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    call .reset_and_run
+
+    ; 二、第二窗口 (20,20) 60x50。
+    mov qword [global_kinds + 16 * 8], 1
+    mov rax, 0x4034000000000000      ; 20.0
+    mov [global_vals + 16 * 8], rax
+    mov qword [global_kinds + 17 * 8], 1
+    mov rax, 0x4034000000000000      ; 20.0
+    mov [global_vals + 17 * 8], rax
+    mov qword [global_kinds + 18 * 8], 1
+    mov rax, 0x404E000000000000      ; 60.0
+    mov [global_vals + 18 * 8], rax
+    mov qword [global_kinds + 19 * 8], 1
+    mov rax, 0x4049000000000000      ; 50.0
+    mov [global_vals + 19 * 8], rax
+    mov qword [global_kinds + 21 * 8], 1
+    mov qword [global_vals + 21 * 8], 0
+    mov rdi, name_redraw2
+    mov r8, 7
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    call .reset_and_run
+
+    ; 三、两条源登记、绑定、各写自己的焦点：源 1 -> 窗口 1，源 5 -> 窗口 2。
+    mov qword [src_registry + 0 * 8], 0
+    mov qword [src_registry + 1 * 8], 0
+    mov qword [src_registry + 2 * 8], 0
+    mov qword [src_registry + 3 * 8], 0
+    mov qword [src_bind + 0 * 8], 0
+    mov qword [src_bind + 1 * 8], 0
+    mov qword [src_bind + 2 * 8], 0
+    mov qword [src_bind + 3 * 8], 0
+    mov qword [src_focus + 0 * 8], 0
+    mov qword [src_focus + 1 * 8], 0
+    mov qword [src_focus + 2 * 8], 0
+    mov qword [src_focus + 3 * 8], 0
+    mov rdi, 1
+    call register_source
+    mov rdi, 1
+    mov rsi, 1
+    call bind_source
+    mov rdi, 1
+    mov rsi, 1
+    call set_source_focus
+    mov rdi, 5
+    call register_source
+    mov rdi, 5
+    mov rsi, 1
+    call bind_source
+    mov rdi, 5
+    mov rsi, 2
+    call set_source_focus
+
+    ; 四、第一趟：源 1 的键盘键，焦点 1，应该挪第一窗口。
+    mov qword [global_kinds + 26 * 8], 1
+    mov rax, 0x3FF0000000000000      ; 1.0
+    mov [global_vals + 26 * 8], rax
+    mov rax, 4000000000
+    mov [wait_budget], rax
+    mov rsi, line_focus_ready
+    call puts64
+    call wait_arrow
+    mov qword [wait_budget], wait_ticks
+    mov r15, rax
+    call arbitrate
+    mov rax, r15
+    call .send_key
+
+    ; 五、第二趟：信箱队列摆回第 5 个扇区（序列号 3），源由 wait_arrow 自己设成 5；
+    ;    焦点 2，应该挪第二窗口。这里不打印宿主握手，盘上的消息就是这一趟的输入。
+    mov qword [mbox_head], 5
+    mov qword [mbox_serial0], 2
+    mov rax, 4000000000
+    mov [wait_budget], rax
+    mov rsi, line_focus_again
+    call puts64
+    call wait_arrow
+    mov qword [wait_budget], wait_ticks
+    mov r15, rax
+    call arbitrate
+    mov rax, r15
+    call .send_key
+
+    ; 六、四点：(100,60) 与 (108,60) 看第一窗口挪没挪，(20,20) 与 (28,20) 看第二窗口。
+    mov rsi, line_focus_px
+    call puts64
+    mov rdi, 100
+    mov rsi, 60
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 108
+    mov rsi, 60
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 20
+    mov rsi, 20
+    call read_pixel
+    call put_hex64
+    mov rsi, line_space
+    call puts64
+    mov rdi, 28
+    mov rsi, 20
+    call read_pixel
+    call put_hex64
+    mov qword [pkg_base], 0x70000
+    jmp put_nl64
+
+; 把等到的那个键码写进全局 22，再让包里的 keymove 按焦点选窗口。
+.send_key:
+    mov r15, rax
+    cvtsi2sd xmm0, r15
+    movq rax, xmm0
+    mov qword [global_kinds + 22 * 8], 1
+    mov [global_vals + 22 * 8], rax
+    mov rdi, name_keymove
+    mov r8, 7
+    xor r15, r15
+    call find_fn_by_name
+    test rax, rax
+    jz .missing
+    mov r12, rsi
+    call .reset_and_run
+    ret
+.reset_and_run:
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    jmp exec
+.missing:
+    mov rsi, line_focus_nopkg
     call puts64
     ret
 
@@ -25809,6 +26053,10 @@ src_registry: times 4 dq 0
 ; 「它属于谁」。合成一张表也跑得动，但那样「登记过」与「有主人」就再也分不开了，而这一层
 ; 的第三条判据问的正是这两件事之间的那个差。
 src_bind: times 4 dq 0
+; 焦点表：与登记表同下标，值是那个源当前指向的窗口 id；0 表示还没设。
+; 这一列把「焦点」从一次全局赋值变成每个源各有一格：仲裁发射前按源取这一格，
+; 写进全局 27（事件行的 target），包里的 keymove 再按 target 选要挪的窗口。
+src_focus: times 4 dq 0
 ; 工程表：四格。id 是工程的身份，state 是它的状态 —— 0 空位、1 失活、2 信任。
 ;
 ; 三态而不是两态，是因为「没见过」与「见过而失活」是两件事，而这一格的判据要问的正是
@@ -26007,6 +26255,10 @@ line_same_a: db "Yunooka: same a ", 0
 line_same_b: db "Yunooka: same b ", 0
 line_same_g: db "Yunooka: same g ", 0
 line_same_nopkg: db "Yunooka: same nopkg", 13, 10, 0
+line_focus_ready: db "Yunooka: focus ready", 13, 10, 0
+line_focus_again: db "Yunooka: focus again", 13, 10, 0
+line_focus_px: db "Yunooka: focus px ", 0
+line_focus_nopkg: db "Yunooka: focus nopkg", 13, 10, 0
 line_fs2_fail: db "Yunooka: beta preread failed", 13, 10, 0
 line_idt_ok: db "Yunooka: idt ok", 13, 10, 0
 line_exception: db "Yunooka: exception ", 0

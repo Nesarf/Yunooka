@@ -580,6 +580,7 @@ let 送过再拒 = false;
 let 送过未绑 = false;
 let 送过信 = false;
 let 送过同级 = false;
+let 送过焦点 = false;
 let 送过hiren键 = false;
 // 六十秒。移窗那一条排在 prog 那一串测试的末尾（progtwo 之后），而前三条握手在它前面
 // 就走完了 —— 二十秒不够它跑到，而二十秒之后循环已经退出，送键这一步就永远不会发生。
@@ -687,21 +688,34 @@ for (let i = 0; i < 400; i++) {
     // 日志 —— 实测四十五毫秒加一百七十五毫秒，两次都返回 0、没有错误。挂起时最缺的正是
     // 这一类数，删掉这一支等于把那几个数重新变成要用的时候才去测。
     if (送过信 && !送过同级 && 读到.includes("Yunooka: same ready")) {
-      const 起 = Date.now();
-      // 这里试过 E0 74（set 2 的右方向键）：ps2c 里那一行 translation on 让人怀疑
-      // keyboardputscancode 收的是 set 2。读数没有变，所以那条怀疑否掉了 —— 它收的是
-      // set 1，而翻译那一层不是这个症状的原因。
-      const r1 = vbox(["controlvm", 机名, "keyboardputscancode", "e0", "4d"]);
-      const 中 = Date.now();
-      睡(120);
-      const r2 = vbox(["controlvm", 机名, "keyboardputscancode", "e0", "cd"]);
-      const 末 = Date.now();
-      console.log("[宿主] same 送回程 " + (中 - 起) + " + " + (末 - 中) + " ms"
-        + " status=" + r1.status + "/" + r2.status
-        + " err=" + (r1.error ? r1.error.message : "none")
-        + " say=" + String(r1.stdout || "").trim().slice(0, 80)
-        + "|" + String(r1.stderr || "").trim().slice(0, 80));
+      if (!读到.includes("Yunooka: same b")) {
+        const 起 = Date.now();
+        // 这里试过 E0 74（set 2 的右方向键）：ps2c 里那一行 translation on 让人怀疑
+        // keyboardputscancode 收的是 set 2。读数没有变，所以那条怀疑否掉了 —— 它收的是
+        // set 1，而翻译那一层不是这个症状的原因。
+        const r1 = vbox(["controlvm", 机名, "keyboardputscancode", "e0", "4d"]);
+        const 中 = Date.now();
+        睡(120);
+        const r2 = vbox(["controlvm", 机名, "keyboardputscancode", "e0", "cd"]);
+        const 末 = Date.now();
+        console.log("[宿主] same 送回程 " + (中 - 起) + " + " + (末 - 中) + " ms"
+          + " status=" + r1.status + "/" + r2.status
+          + " err=" + (r1.error ? r1.error.message : "none")
+          + " say=" + String(r1.stdout || "").trim().slice(0, 80)
+          + "|" + String(r1.stderr || "").trim().slice(0, 80));
+      }
       送过同级 = true;
+    }
+    // 每源一个焦点：源 1 的键盘键由宿主在这里送；源 5 的信箱键由盘上的第 5 个扇区驱动。
+    // 如果 focus px 已经出现，说明这一格早就走完了（同一轮快照里可能同时看见两个握手），
+    // 就只置位、不再补送一个键。
+    if (送过同级 && !送过焦点 && 读到.includes("Yunooka: focus ready")) {
+      if (!读到.includes("Yunooka: focus px")) {
+        vbox(["controlvm", 机名, "keyboardputscancode", "e0", "4d"]);
+        睡(120);
+        vbox(["controlvm", 机名, "keyboardputscancode", "e0", "cd"]);
+      }
+      送过焦点 = true;
     }
     const 步数 = (读到.match(/Yunooka: op /g) || []).length;
     const 结果数 = (读到.match(/Yunooka: fn116 -> /g) || []).length;
@@ -720,6 +734,7 @@ for (let i = 0; i < 400; i++) {
       && /Yunooka: disguise sig=8 name=1 untrusted[\s\S]*?Yunooka: register denied/.test(读到)
       && /Yunooka: nolock ok/.test(读到)
       && /Yunooka: mbox ready[\s\S]*?Yunooka: event src=5 kind=key/.test(读到)
+      && /Yunooka: focus ready[\s\S]*?Yunooka: focus px/.test(读到)
       && (!fs.existsSync(path.join(建, "hiren.hmtn")) || /Yunooka: hiren kbd end/.test(读到));
     if (交互完 && 全程.every((s) => 读到.includes(s)) && 步数 >= 4 && 结果数 >= 2 && 按名数 >= 2) break;
   }
@@ -2639,6 +2654,17 @@ const 同成 = 同甲 !== null && 同乙 !== null
   && 同事件.length === 2
   && 同事件[0][0] === "1" && 同事件[1][0] === "5"
   && 同事件[0][1] === 同事件[1][1];
+// 每源一个焦点：从 focus ready 到 focus px 之间切出两条事件，源 1 的 target 是 1、
+// 源 5 的 target 是 2；四个像素点分别看两个窗口挪走了没有 —— 旧位置该空，新位置该有底色。
+const 焦段 = /Yunooka: focus ready([\s\S]*?)Yunooka: focus px ([0-9A-F]{16}) ([0-9A-F]{16}) ([0-9A-F]{16}) ([0-9A-F]{16})/.exec(读到);
+const 焦事件 = 焦段 ? [...焦段[1].matchAll(/Yunooka: event src=(\d) kind=key payload=([0-9A-F]{16}) target=(\d)/g)]
+  .map((m) => [m[1], m[2], m[3]]) : [];
+const 焦点成 = 焦段 !== null
+  && 焦事件.length === 2
+  && 焦事件[0][0] === "1" && 焦事件[0][2] === "1" && /004D$/.test(焦事件[0][1])
+  && 焦事件[1][0] === "5" && 焦事件[1][2] === "2" && /004D$/.test(焦事件[1][1])
+  && 焦段[2] === "0000000000000000" && 焦段[3] === "000000000000001F"
+  && 焦段[4] === "0000000000000000" && 焦段[5] === "000000000000001F";
 // 写：造一个不存在的名字、写一段只有这里才有的字节、再按路径打开它。
 // 判据是那段内容本身 —— 而且 files 的列表里也要多出这个名字，因为「目录里多了一条」
 // 与「数据落对了地方」是两件事，两件都得成立。
@@ -3004,7 +3030,13 @@ console.log("同级      " + (同甲 && 同乙
     + "，信箱 " + [同乙[1], 同乙[2], 同乙[3]].map((x) => x.slice(-2)).join("/")
   : "(没跑到)")
   + (同成 ? "  —— 两条路给了同一个结果：三点逐字相同，事件行只差源 id"
-    : "  —— 挂起：键盘那一趟等满十倍预算也没有键，而信箱那一趟是对的。"));
+    : "  —— 不对：两条路的读数或事件行没有对齐。"));
+console.log("每源焦点  " + (焦段
+  ? "事件 src=1->1、src=5->2，四点 "
+    + [焦段[2], 焦段[3], 焦段[4], 焦段[5]].map((x) => x.slice(-2)).join("/")
+  : "(没跑到)")
+  + (焦点成 ? "  —— 键盘源挪第一窗口、信箱源挪第二窗口，四个点对得上"
+    : "  —— 不对：事件目标或四个像素没有对上（应当是 00/1F/00/1F）。"));
 console.log("文件系统  " + (fs行
   ? "v" + fs行[1] + "，根目录第 " + fs行[2] + " 号扇区，第一个名字 " + fs行[3]
   : "(没读出来)")
@@ -3375,6 +3407,7 @@ const 其余成 = 有种子
     && hiren成
     && 回收成
     && 同成
+    && 焦点成
     && sha512成
     && 详成
     && 认前二
@@ -3533,7 +3566,7 @@ if (!成了) {
       详情: 详成, 签名: 签成, 域算术: fp成, 域加减: fp2成, 点运算: pt成, 标量乘: ptm成,
       点编码: pte成, 点解码: ptr成, 验签: sig成, 第三环: on3成, 盘健康: nv健康成,
       切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成, HIREN: hiren成,
-      扇区回收: 回收成, 同级: 同成, 移窗: 移窗成,
+      扇区回收: 回收成, 同级: 同成, 每源焦点: 焦点成, 移窗: 移窗成,
       // 窗口成 与 窗成 是两个不同的人：窗口成 是「包画了一个窗口」（win px），
       // 窗成 是「这台电脑的骨架」（window，四个位置各一种颜色）。两块都要点名。
       窗口包: 窗口成,
