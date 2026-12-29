@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 327
+stage2_sectors equ 331
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -274,7 +274,7 @@ stage2_go:
     mov dword [dap_lba], 1024
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x4000
-    mov word [dap_count], 127      ; preread-sectors: 预读几个扇区，这个数由 build 核对
+    mov word [dap_count], 128      ; preread-sectors: 预读几个扇区，这个数由 build 核对
     call read_batch
     jnc .fs_ready
     mov eax, line_fs_preread
@@ -1185,6 +1185,12 @@ long_entry:
     call run_event_unbound_test
     ; 工程失活：同一个工程的四条判决 —— 没名字、失活、被信任、接受。
     call run_project_test
+    ; 准入：信任之外的另一道门 —— 没有准入标记时请求被拒，有标记之后同一请求成功。
+    call run_admission_test
+    ; 撤销：准入被撤之后，旧的控制器事件失效，新的请求报 revoked。
+    call run_revoke_test
+    ; 准入记录：八格齐全，判定带 OnlySign 签名；好签名通过，翻一位失败。
+    call run_admission_record_test
     ; 伪装可被识破：两个同名工程，只有签名在清单里。
     call run_disguise_test
     ; 注册：一份完整的、两份各缺一项的 —— 而两道缺项给出同一行字。
@@ -13795,6 +13801,27 @@ register_source:
     jmp .scan
 .put:
     mov [src_registry + rcx * 8], rdi
+    mov qword [src_project + rcx * 8], 0
+.full:
+    ret
+
+; 登记一个由工程建出来的控制器：与 register_source 同一个槽位分配，但顺手记下它属于
+; 哪个工程。输入 rdi = 控制器 id，rsi = 工程 id。
+;
+; 表满同样什么都不做：一个建出来却不属于任何工程的控制器，在撤销时会被漏掉，而那与
+; 「撤销没生效」长得很像。表有四个位置，到这一格为止最多同时三个控制器。
+register_controller:
+    xor rcx, rcx
+.scan:
+    cmp rcx, 4
+    jae .full
+    cmp qword [src_registry + rcx * 8], 0
+    je .put
+    inc rcx
+    jmp .scan
+.put:
+    mov [src_registry + rcx * 8], rdi
+    mov [src_project + rcx * 8], rsi
 .full:
     ret
 
@@ -13887,7 +13914,25 @@ arbitrate:
     ; 找到这一格，接着问它有没有主人。绑定的操作员 id 写在同一个下标上，0 是空位。
     cmp qword [src_bind + rcx * 8], 0
     je .unbound
-    ; 源的身份与绑定都过了，才取它的焦点：焦点属于这个源，而事件行的 target 就是
+    ; 由工程建出来的控制器还要回查那个工程的准入状态：撤销之后，控制器全部失效。
+    ; 普通输入源（1、5 等）的 src_project 是 0，直接走到焦点那一段。
+    mov rax, [src_project + rcx * 8]
+    test rax, rax
+    jz .admitted
+    push rcx
+    mov rdi, rax
+    call find_project
+    cmp rax, -1
+    je .revoked_pop
+    cmp qword [admit_state + rax * 8], 1
+    jne .revoked_pop
+    pop rcx
+    jmp .admitted
+.revoked_pop:
+    pop rcx
+    jmp .revoked
+.admitted:
+    ; 源的身份、绑定与工程准入都过了，才取它的焦点：焦点属于这个源，而事件行的 target 就是
     ; 它当前指向的窗口。0 表示还没设，仍然照原样发射 target=0。
     mov rax, [src_focus + rcx * 8]
     cvtsi2sd xmm0, rax
@@ -13897,6 +13942,9 @@ arbitrate:
     jmp emit_event
 .unbound:
     mov r11, line_input_unbound
+    jmp .reject
+.revoked:
+    mov r11, line_input_revoked
     jmp .reject
 .unregistered:
     mov r11, line_input_unregistered
@@ -14116,10 +14164,35 @@ new_project:
 .put:
     mov [proj_id + rcx * 8], rdi
     mov qword [proj_state + rcx * 8], 0
+    mov qword [admit_state + rcx * 8], 0
     mov rax, rcx
     ret
 .none:
     mov rax, -1
+    ret
+
+; 给一个已经登记过的工程写准入标记。输入 rdi = 工程 id。
+;
+; 不自动建工程：准入只发生在有身份的主体上，先 trust 再准入；找不到记录就什么都不做，
+; 返回 -1。标记值 1 表示已准入，2 表示已撤销（留给下一格），0 表示还没测。
+grant_admission:
+    call find_project
+    cmp rax, -1
+    je .none
+    mov qword [admit_state + rax * 8], 1
+.none:
+    ret
+
+; 撤销准入。输入 rdi = 工程 id。
+;
+; 不删控制器登记：撤销要能传递到控制器，而「它曾经被建出来过」这件事仍该留下。
+; 置成 2 之后，request_controller 报 revoked，arbitrate 也按 src_project 回查并拒绝。
+revoke_admission:
+    call find_project
+    cmp rax, -1
+    je .none
+    mov qword [admit_state + rax * 8], 2
+.none:
     ret
 
 ; 打一行工程判决。输入 r14 = 工程 id，r11 = 状态字符串（自带换行）。
@@ -14148,7 +14221,7 @@ request_controller:
     mov rcx, rax
     mov rax, [proj_state + rcx * 8]
     cmp rax, 2
-    je .accepted
+    je .check_admit
     cmp rax, 1
     je .inactive
     ; 状态 0：第一次撞门。它从「没见过」变成「失活」—— 一次不合格的尝试让主体进入这个
@@ -14160,12 +14233,25 @@ request_controller:
 .inactive:
     mov r11, line_proj_inactive
     jmp emit_project
+.check_admit:
+    ; 信任只说明它是谁；能不能动手还看准入。0 是没测过，1 是已准入，2 是已撤销。
+    mov rax, [admit_state + rcx * 8]
+    cmp rax, 1
+    je .accepted
+    cmp rax, 2
+    je .revoked
+    mov r11, line_proj_unadmitted
+    jmp emit_project
+.revoked:
+    mov r11, line_proj_revoked
+    jmp emit_project
 .accepted:
     ; 接受要有一个可读的后果：控制器真的建出来。用工程 id 加十来编号，所以串口上那一格
-    ; 说的是「哪个控制器」，而不只是「接受了」。
+    ; 说的是「哪个控制器」，而不只是「接受了」；归属表同时记下它是这个工程建的。
     mov rdi, r14
     add rdi, 10
-    call register_source
+    mov rsi, r14
+    call register_controller
     mov rsi, line_proj_head
     call puts64
     mov rax, r14
@@ -14269,7 +14355,7 @@ request_disguise:
     mov rcx, rax
     mov rax, [proj_state + rcx * 8]
     cmp rax, 2
-    je .accepted
+    je .check_admit
     cmp rax, 1
     je .inactive
     mov qword [proj_state + rcx * 8], 1
@@ -14278,11 +14364,23 @@ request_disguise:
 .inactive:
     mov r11, line_proj_inactive
     jmp emit_disguise
+.check_admit:
+    mov rax, [admit_state + rcx * 8]
+    cmp rax, 1
+    je .accepted
+    cmp rax, 2
+    je .revoked
+    mov r11, line_proj_unadmitted
+    jmp emit_disguise
+.revoked:
+    mov r11, line_proj_revoked
+    jmp emit_disguise
 .accepted:
     ; 接受仍然有可读的后果：控制器登记成「签名加十」，所以这一行带 src=17。
     mov rdi, r14
     add rdi, 10
-    call register_source
+    mov rsi, r14
+    call register_controller
     mov rsi, line_disguise_head
     call puts64
     mov rax, r14
@@ -14310,7 +14408,7 @@ request_disguise:
 ; 独立的正则也能过，但那样一个「每次都报 untrusted」的实现会在第一行与第三行以外全对，
 ; 而任何一行单看都像个正常答案。
 run_project_test:
-    ; 一、两张表清空。
+    ; 一、表清空。准入表与登记表也清：这一格要的控制器 13 得真的登记得进去。
     mov qword [proj_id + 0 * 8], 0
     mov qword [proj_id + 1 * 8], 0
     mov qword [proj_id + 2 * 8], 0
@@ -14319,6 +14417,14 @@ run_project_test:
     mov qword [proj_state + 1 * 8], 0
     mov qword [proj_state + 2 * 8], 0
     mov qword [proj_state + 3 * 8], 0
+    mov qword [admit_state + 0 * 8], 0
+    mov qword [admit_state + 1 * 8], 0
+    mov qword [admit_state + 2 * 8], 0
+    mov qword [admit_state + 3 * 8], 0
+    mov qword [src_registry + 0 * 8], 0
+    mov qword [src_registry + 1 * 8], 0
+    mov qword [src_registry + 2 * 8], 0
+    mov qword [src_registry + 3 * 8], 0
 
     ; 二、工程 3 第一次请求 —— 从没出现过，所以报不在清单里，并被置为失活。
     mov rdi, 3
@@ -14329,13 +14435,221 @@ run_project_test:
     mov rdi, 3
     call request_controller
 
-    ; 四、把 3 写进信任清单。
+    ; 四、把 3 写进信任清单，再写准入标记。信任只回答「它是谁」；准入是另一格。
     mov rdi, 3
     call trust_project
+    mov rdi, 3
+    call grant_admission
 
     ; 五、同一份请求 —— 这一次该被接受，并且真的建出一个控制器（编号 13）。
     mov rdi, 3
     jmp request_controller
+
+; ======================================================================
+; 准入：信任之外的另一道门
+; ======================================================================
+;
+; 判据取自 design/ADMISSION.txt 第六节第一条：没有准入标记的主体请求创建控制器被拒，
+; 有了标记之后同一个请求成功。工程 4 先写进信任清单（回答「它是谁」），再请求控制器 ——
+; 此时它 trusted 但还没有准入标记，应当报 unadmitted；grant_admission 之后同一请求才
+; accepted 并建出控制器 14。这一格只测状态机与顺序，不判「这个主体有没有猫腻」。
+run_admission_test:
+    mov qword [proj_id + 0 * 8], 0
+    mov qword [proj_id + 1 * 8], 0
+    mov qword [proj_id + 2 * 8], 0
+    mov qword [proj_id + 3 * 8], 0
+    mov qword [proj_state + 0 * 8], 0
+    mov qword [proj_state + 1 * 8], 0
+    mov qword [proj_state + 2 * 8], 0
+    mov qword [proj_state + 3 * 8], 0
+    mov qword [admit_state + 0 * 8], 0
+    mov qword [admit_state + 1 * 8], 0
+    mov qword [admit_state + 2 * 8], 0
+    mov qword [admit_state + 3 * 8], 0
+    mov qword [src_registry + 0 * 8], 0
+    mov qword [src_registry + 1 * 8], 0
+    mov qword [src_registry + 2 * 8], 0
+    mov qword [src_registry + 3 * 8], 0
+
+    ; 一、先信任，不写准入：请求应当被拒，理由是 unadmitted。
+    mov rdi, 4
+    call trust_project
+    mov rdi, 4
+    call request_controller
+
+    ; 二、写入准入标记之后，同一个工程、同一个请求应当被接受，控制器编号 14。
+    mov rdi, 4
+    call grant_admission
+    mov rdi, 4
+    jmp request_controller
+
+; ======================================================================
+; 撤销：一个控制器在准入被撤之后失效
+; ======================================================================
+;
+; 判据取自 design/ADMISSION.txt 第六节第四条：准入可撤销，且撤销是传递的。
+; 工程 5 先信任、准入、建出控制器 15；绑定它之后先发一次事件（此时应当发射）。
+; 然后 revoke_admission(5)：新的控制器请求报 project 5 revoked，而控制器 15 的下一次
+; 事件在 arbitrate 里按 src_project 回查工程状态，只剩 input src=15 rejected=revoked。
+run_revoke_test:
+    mov qword [proj_id + 0 * 8], 0
+    mov qword [proj_id + 1 * 8], 0
+    mov qword [proj_id + 2 * 8], 0
+    mov qword [proj_id + 3 * 8], 0
+    mov qword [proj_state + 0 * 8], 0
+    mov qword [proj_state + 1 * 8], 0
+    mov qword [proj_state + 2 * 8], 0
+    mov qword [proj_state + 3 * 8], 0
+    mov qword [admit_state + 0 * 8], 0
+    mov qword [admit_state + 1 * 8], 0
+    mov qword [admit_state + 2 * 8], 0
+    mov qword [admit_state + 3 * 8], 0
+    mov qword [src_registry + 0 * 8], 0
+    mov qword [src_registry + 1 * 8], 0
+    mov qword [src_registry + 2 * 8], 0
+    mov qword [src_registry + 3 * 8], 0
+    mov qword [src_bind + 0 * 8], 0
+    mov qword [src_bind + 1 * 8], 0
+    mov qword [src_bind + 2 * 8], 0
+    mov qword [src_bind + 3 * 8], 0
+
+    ; 一、信任、准入、建控制器 15，并把它绑给操作员 1。
+    mov rdi, 5
+    call trust_project
+    mov rdi, 5
+    call grant_admission
+    mov rdi, 5
+    call request_controller
+    mov rdi, 15
+    mov rsi, 1
+    call bind_source
+
+    ; 二、撤销前：源 15 的一次按键应当照常发射。
+    mov qword [global_kinds + 26 * 8], 1
+    mov rax, 0x402E000000000000      ; 15.0
+    mov [global_vals + 26 * 8], rax
+    mov r15, 0x4D
+    call arbitrate
+
+    ; 三、撤销准入：新的请求报 revoked，旧的控制器 15 下一次事件被拒。
+    mov rdi, 5
+    call revoke_admission
+    mov rdi, 5
+    call request_controller
+    mov qword [global_kinds + 26 * 8], 1
+    mov rax, 0x402E000000000000      ; 15.0
+    mov [global_vals + 26 * 8], rax
+    mov r15, 0x4D
+    call arbitrate
+    ret
+
+; ======================================================================
+; 准入记录：八格齐全，裁断带着 OnlySign 的签名
+; ======================================================================
+;
+; 判据取自 design/ADMISSION.txt 第六节第二、第三条：一次准入测试的记录里有被测主体、
+; 测试种类、输入摘要、反应、拒绝了什么、判定、判定者、时间八格；判定由受信任的主体签名。
+; 八格在内存里按八个 u64 排成 64 字节，与 build 里签出的 admit.sig 是同一串字节；固件先验证
+; 好签名，再把签名翻一位验证坏签名确实被拒。盘上只放签名，消息由这里重组 —— 两份消息会分家。
+run_admission_record_test:
+    ; 一、组出八格。判定者 1 是 Lycoris；判定 1 是通过。
+    mov qword [admit_rec + 0 * 8], 6
+    mov qword [admit_rec + 1 * 8], 1
+    mov rax, 0x9E3779B97F4A7C15
+    mov [admit_rec + 2 * 8], rax
+    mov qword [admit_rec + 3 * 8], 1
+    mov qword [admit_rec + 4 * 8], 2
+    mov qword [admit_rec + 5 * 8], 1
+    mov qword [admit_rec + 6 * 8], 1
+    mov qword [admit_rec + 7 * 8], 20261229
+
+    ; 二、把八格打出来；判据要读到的正是这八个字段都在。
+    mov rsi, line_admit_rec
+    call puts64
+    mov rax, [admit_rec + 0 * 8]
+    call put_num64
+    mov rsi, line_admit_kind
+    call puts64
+    mov rax, [admit_rec + 1 * 8]
+    call put_num64
+    mov rsi, line_admit_digest
+    call puts64
+    mov rax, [admit_rec + 2 * 8]
+    call put_hex64
+    mov rsi, line_admit_reaction
+    call puts64
+    mov rax, [admit_rec + 3 * 8]
+    call put_num64
+    mov rsi, line_admit_refused
+    call puts64
+    mov rax, [admit_rec + 4 * 8]
+    call put_num64
+    mov rsi, line_admit_verdict
+    call puts64
+    mov rax, [admit_rec + 5 * 8]
+    call put_num64
+    mov rsi, line_admit_judge
+    call puts64
+    mov rax, [admit_rec + 6 * 8]
+    call put_num64
+    mov rsi, line_admit_time
+    call puts64
+    mov rax, [admit_rec + 7 * 8]
+    call put_num64
+    call put_nl64
+
+    ; 三、读盘上的署名（64 字节），公钥用内嵌的 onlysign_pubkey，消息就是上面那 64 字节。
+    lea rdi, [fs_admit_sig_path]
+    call fs_open_path
+    test rax, rax
+    jz .nosig
+    mov rcx, rbx
+    cmp rcx, 64
+    jne .nosig
+    mov rsi, [last_addr]
+    lea rdi, [sig_sig]
+    cld
+    rep movsb
+
+    lea rdi, [sig_pk]
+    lea rsi, [onlysign_pubkey]
+    mov ecx, 8
+    cld
+    rep movsd
+
+    lea rsi, [admit_rec]
+    lea rdi, [sig_msg]
+    mov rcx, 64
+    cld
+    rep movsb
+    mov qword [sig_msglen], 64
+
+    ; 四、好签名必须过；翻一位之后必须不过。只验好签名的话，一个永远返回 1 的实现也能过。
+    call pt_verify
+    test rax, rax
+    jz .fail
+    xor byte [sig_sig], 1
+    call pt_verify
+    mov rdx, rax
+    xor byte [sig_sig], 1
+    test rdx, rdx
+    jnz .fail
+
+    mov rsi, line_admit_sig
+    call puts64
+    mov rax, 1
+    call put_num64
+    mov rsi, line_admit_bad
+    call puts64
+    xor rax, rax
+    call put_num64
+    jmp put_nl64
+.fail:
+    mov rsi, line_admit_fail
+    jmp puts64
+.nosig:
+    mov rsi, line_admit_nosig
+    jmp puts64
 
 ; ======================================================================
 ; 伪装可被识破：同名不算数，签名才算
@@ -14345,7 +14659,7 @@ run_project_test:
 ; 也报名字 1 的时候，它不在清单里，于是被挡下（第三行）。第一行是基准 —— 少了它，
 ; 剩下两行看不出「名字 1 只属于 7」。
 run_disguise_test:
-    ; 一、三张表清空。名字列也要清 —— 不清的话「同名」可能是上一格留下的痕迹。
+    ; 一、表清空。名字列与准入表也要清 —— 不清的话「同名」或「已准入」可能是上一格留下的痕迹。
     mov qword [proj_id + 0 * 8], 0
     mov qword [proj_id + 1 * 8], 0
     mov qword [proj_id + 2 * 8], 0
@@ -14354,15 +14668,25 @@ run_disguise_test:
     mov qword [proj_state + 1 * 8], 0
     mov qword [proj_state + 2 * 8], 0
     mov qword [proj_state + 3 * 8], 0
+    mov qword [admit_state + 0 * 8], 0
+    mov qword [admit_state + 1 * 8], 0
+    mov qword [admit_state + 2 * 8], 0
+    mov qword [admit_state + 3 * 8], 0
     mov qword [proj_name + 0 * 8], 0
     mov qword [proj_name + 1 * 8], 0
     mov qword [proj_name + 2 * 8], 0
     mov qword [proj_name + 3 * 8], 0
+    mov qword [src_registry + 0 * 8], 0
+    mov qword [src_registry + 1 * 8], 0
+    mov qword [src_registry + 2 * 8], 0
+    mov qword [src_registry + 3 * 8], 0
 
-    ; 二、签名 7 进清单，名字记 1。
+    ; 二、签名 7 进清单，名字记 1；再写入准入标记，因为信任不代替准入。
     mov rdi, 7
     mov rsi, 1
     call trust_named
+    mov rdi, 7
+    call grant_admission
 
     ; 三、签名 7 请求 —— 它在清单里，该被接受，控制器编号 17。
     mov rdi, 7
@@ -26057,6 +26381,9 @@ src_bind: times 4 dq 0
 ; 这一列把「焦点」从一次全局赋值变成每个源各有一格：仲裁发射前按源取这一格，
 ; 写进全局 27（事件行的 target），包里的 keymove 再按 target 选要挪的窗口。
 src_focus: times 4 dq 0
+; 控制器归属表：与登记表同下标，0 表示不是由工程建出来的控制器，非零是建它的工程 id。
+; 准入撤销要沿「工程 → 控制器」走一遍，而只有登记表里一个源 id 是看不出这一点的。
+src_project: times 4 dq 0
 ; 工程表：四格。id 是工程的身份，state 是它的状态 —— 0 空位、1 失活、2 信任。
 ;
 ; 三态而不是两态，是因为「没见过」与「见过而失活」是两件事，而这一格的判据要问的正是
@@ -26064,6 +26391,9 @@ src_focus: times 4 dq 0
 ; 它留下一条失活的记录，下一次报的是「失活」。两态的话，那两行会合成一行。
 proj_id: times 4 dq 0
 proj_state: times 4 dq 0
+; 准入表：与工程表同下标，0 表示没有准入标记，1 表示已准入，2 表示已撤销。
+; 它与 proj_state 分开：信任回答「你是谁」，准入回答「你被允许动手吗」。
+admit_state: times 4 dq 0
 ; 名字列：与签名表同下标。名字是一个编号 —— 这一层只需要比较两个名字是否相同，
 ; 不需要它的字节；真名进来的时候这一列会换成指向名字的指针，而查找仍然走签名。
 ;
@@ -26669,6 +26999,7 @@ line_input_head: db "Yunooka: input src=", 0
 line_input_reason: db " rejected=", 0
 line_input_unregistered: db "unregistered", 13, 10, 0
 line_input_unbound: db "unbound", 13, 10, 0
+line_input_revoked: db "revoked", 13, 10, 0
 line_unbound_ready: db "Yunooka: unbound ready", 13, 10, 0
 ; 工程那一层：一行一个工程的判决。四种结局各是一个词，而「失活」与「不在清单里」必须
 ; 是两个词 —— 修法不同，串口上分不开就等于没分。
@@ -26676,6 +27007,20 @@ line_proj_head: db "Yunooka: project ", 0
 line_proj_what: db " ", 0
 line_proj_untrusted: db "untrusted", 13, 10, 0
 line_proj_inactive: db "inactive", 13, 10, 0
+line_proj_unadmitted: db "unadmitted", 13, 10, 0
+line_proj_revoked: db "revoked", 13, 10, 0
+line_admit_rec: db "Yunooka: admit record subject=", 0
+line_admit_kind: db " kind=", 0
+line_admit_digest: db " digest=", 0
+line_admit_reaction: db " reaction=", 0
+line_admit_refused: db " refused=", 0
+line_admit_verdict: db " verdict=", 0
+line_admit_judge: db " judge=", 0
+line_admit_time: db " time=", 0
+line_admit_sig: db "Yunooka: admit sig ok=", 0
+line_admit_bad: db " bad=", 0
+line_admit_fail: db "Yunooka: admit sig fail", 13, 10, 0
+line_admit_nosig: db "Yunooka: admit sig nosig", 13, 10, 0
 line_proj_trusted: db "trusted", 13, 10, 0
 line_proj_accepted: db "accepted src=", 0
 ; 伪装那一行：签名、名字、判决。它走自己的行首，因为它是「一次对照」的结果 ——
@@ -27268,6 +27613,8 @@ sig_pk: times 32 db 0
 sig_sig: times 64 db 0
 sig_msg: times 512 db 0
 sig_msglen: dq 0
+; 准入记录：八个 u64 —— 主体、测试种类、输入摘要、反应、拒绝了什么、判定、判定者、时间。
+admit_rec: times 8 dq 0
 sig_res: dq 0
 sig_res2: dq 0
 ; 走到第几步。失败时它就是最后一个成功的那一步 —— 比一串「不对」有用得多。
@@ -27606,6 +27953,7 @@ font_H:     db 0x81, 0x81, 0x81, 0x81, 0xFF, 0x81, 0x81, 0x81
 fs_font_path: dw 0x03B1, 0x003A, 0x002F, 0x0066, 0x006F, 0x006E, 0x0074, 0x002E, 0x0068, 0x006D, 0x0066, 0x0074, 0
 fs_claim_msg_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x006D, 0x0073, 0x0067, 0
 fs_claim_sig_path: dw 0x03B1, 0x003A, 0x002F, 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x002E, 0x0073, 0x0069, 0x0067, 0
+fs_admit_sig_path: dw 0x03B1, 0x003A, 0x002F, 0x0061, 0x0064, 0x006D, 0x0069, 0x0074, 0x002E, 0x0073, 0x0069, 0x0067, 0
 fs_glyph_desc_path: dw 0x03B1, 0x003A, 0x002F, 0x0067, 0x006C, 0x0079, 0x0070, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x0067, 0x0064, 0
 line_font_sec: db "Yunooka: font sec=", 0
 line_font_len: db " len=", 0

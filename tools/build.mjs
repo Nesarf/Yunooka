@@ -2758,6 +2758,25 @@ const 声明签名 = Buffer.from(edSign(new Uint8Array(第三环种子), new Uin
 // --claimbreak：把声明签名的第一个字节翻一位，验「破签会被拒」。
 if (process.argv.includes("--claimbreak")) 声明签名[0] ^= 0x01;
 
+// ---- 准入记录的一份记录，以及它的署名 ----
+//
+// 八格各一个 u64：被测主体、测试种类、输入摘要、它的反应、它拒绝了什么、判定、判定者、时间。
+// 消息由固件按同样的八格在内存里重组（admit_rec），盘上只放这 64 字节的签名 —— 盘上再多一份
+// 消息就多一个可能对不上的副本，而「对不上」会看起来像签名坏了。判定 1 表示通过，判定者 1
+// 是 Lycoris；签名用 OnlySign 那把私钥，公钥内嵌在第二段里。
+const 准入记录 = Buffer.alloc(64);
+准入记录.writeBigUInt64LE(6n, 0);                          // 主体 6
+准入记录.writeBigUInt64LE(1n, 8);                          // 测试种类 1：全裸
+准入记录.writeBigUInt64LE(0x9E3779B97F4A7C15n, 16);        // 输入摘要
+准入记录.writeBigUInt64LE(1n, 24);                         // 它的反应：1
+准入记录.writeBigUInt64LE(2n, 32);                         // 它拒绝了什么：2
+准入记录.writeBigUInt64LE(1n, 40);                         // 判定：1 通过
+准入记录.writeBigUInt64LE(1n, 48);                         // 判定者：1 = Lycoris
+准入记录.writeBigUInt64LE(20261229n, 56);                  // 时间：2026-12-29
+const 准入签名 = Buffer.from(edSign(new Uint8Array(第三环种子), new Uint8Array(准入记录)).signature);
+// --admitbreak：同 claim 的验红开关；正常构建不翻。
+if (process.argv.includes("--admitbreak")) 准入签名[0] ^= 0x01;
+
 // 一条字形的描述，UTF-16。语法见 GLYPH.txt 第四节：M 移、L 线、C 曲、Z 闭。
 //
 // 格式是「码点:命令串」，与 .hex 那一族同形 —— 一个码点跟着它自己的数据。选文本而不是
@@ -3008,6 +3027,8 @@ const 数据区清单 = [
   // 五十几格。按块读的那一份是唯一可以放在最后的。
   { 名: "claim.msg", 内容: 声明消息, 扇区: 1 },
   { 名: "claim.sig", 内容: 声明签名, 扇区: 1 },
+  // 准入记录的署名：八格消息由固件按同样布局重组，盘上只有签名，不另存一份消息。
+  { 名: "admit.sig", 内容: 准入签名, 扇区: 1 },
   // 一条字形的描述：命令串，UTF-16。与 shell 那一层同一种字符串 —— 因为解析数字的例程
   // 吃的是 UTF-16 码元，而它已经在那里了。
   //
@@ -3117,7 +3138,7 @@ const 根目录 = Buffer.alloc(根目录扇区数 * 512);
 const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hmtn",
   "baselib.bin",
   "eicar.txt", "clean.txt", "rules.txt", "plot.txt", "fake.txt",
-  "claim.msg", "claim.sig", "glyphs.hmgd", "kana.txt", "edit.hmtn", "font.hmft"];
+  "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "edit.hmtn", "font.hmft"];
 let 根位 = 0;
 for (const 名 of 根序) {
   if (名 === "docs") {

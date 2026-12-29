@@ -730,6 +730,9 @@ for (let i = 0; i < 400; i++) {
       && /Yunooka: reject again[\s\S]*?Yunooka: input src=2 rejected=unregistered/.test(读到)
       && /Yunooka: unbound ready[\s\S]*?Yunooka: input src=2 rejected=unbound/.test(读到)
       && /Yunooka: project 3 accepted src=13/.test(读到)
+      && /Yunooka: project 4 trusted[\s\S]*?Yunooka: project 4 unadmitted[\s\S]*?Yunooka: project 4 accepted src=14/.test(读到)
+      && /Yunooka: project 5 revoked[\s\S]*?Yunooka: input src=15 rejected=revoked/.test(读到)
+      && /Yunooka: admit sig ok=1 bad=0/.test(读到)
       && /Yunooka: disguise sig=8 name=1 untrusted/.test(读到)
       && /Yunooka: disguise sig=8 name=1 untrusted[\s\S]*?Yunooka: register denied/.test(读到)
       && /Yunooka: nolock ok/.test(读到)
@@ -2457,12 +2460,26 @@ const 绑成 = 未登行 && 未绑行 && !/Yunooka: event src=2 kind=/.test(读�
 // 四行里有三行单看都像个正常答案，只有序列能说明第三次之后状态真的变了。
 // 第二行是这一条的重心 —— 一个逐次查清单的实现会在那里再报一次 untrusted，而正确的
 // 实现报 inactive。两行字不同，而那不是措辞的差别，是两种实现的差别。
-const 工程行 = [...读到.matchAll(/Yunooka: project (\d+) (\w+)/g)].map((m) => [m[1], m[2]]);
+const 工程行 = [...读到.matchAll(/Yunooka: project 3 (\w+)/g)].map((m) => ["3", m[1]]);
 const 工成 = 工程行.length === 4
   && 工程行[0][1] === "untrusted" && 工程行[1][1] === "inactive"
   && 工程行[2][1] === "trusted" && 工程行[3][1] === "accepted"
-  && 工程行.every(([id]) => id === "3")
   && /Yunooka: project 3 accepted src=13/.test(读到);
+// 准入：工程 4 先被信任，但还没有准入标记时请求控制器应当报 unadmitted；写入标记之后
+// 同一请求才 accepted 并建出控制器 14。准行只认工程 4，免得与工程 3 的四行混在一起。
+const 准行 = [...读到.matchAll(/Yunooka: project 4 (\w+)/g)].map((m) => m[1]);
+const 准入成 = 准行.length === 3
+  && 准行[0] === "trusted" && 准行[1] === "unadmitted" && 准行[2] === "accepted"
+  && /Yunooka: project 4 accepted src=14/.test(读到);
+// 撤销：工程 5 信任、准入、建出控制器 15；撤之前控制器 15 能发事件，撤之后请求报 revoked，
+// 而同一个控制器 15 的下一次事件只剩 rejected=revoked —— 撤销是沿工程 → 控制器传下去的。
+const 撤行 = [...读到.matchAll(/Yunooka: project 5 (\w+)/g)].map((m) => m[1]);
+const 撤销成 = 撤行.length === 3
+  && 撤行[0] === "trusted" && 撤行[1] === "accepted" && 撤行[2] === "revoked"
+  && /Yunooka: project 5 accepted src=15[\s\S]*?Yunooka: event src=15 kind=key[\s\S]*?Yunooka: project 5 revoked[\s\S]*?Yunooka: input src=15 rejected=revoked/.test(读到);
+// 准入记录：八格逐项对上，且裁断的 OnlySign 签名通过、翻一位之后被拒。
+const 准记行 = /Yunooka: admit record subject=6 kind=1 digest=9E3779B97F4A7C15 reaction=1 refused=2 verdict=1 judge=1 time=20261229/.exec(读到);
+const 记成 = 准记行 !== null && /Yunooka: admit sig ok=1 bad=0/.test(读到);
 // 伪装可被识破：两个工程同名、只有签名在清单里。三行成对读 —— 名字 1 属于签名 7
 // （第一行），所以它请求时被接受（第二行）；签名 8 也报名字 1 时被挡下（第三行）。
 // 判据的灵魂是「三行的名字相同」：没有那一格，两行只是两个无关工程的结论。
@@ -3001,6 +3018,15 @@ console.log("未绑定    " + (未绑行 ? "src=2 rejected=unbound" : "(没跑�
 console.log("工程      " + (工程行.length ? 工程行.map(([, w]) => w).join(" ") : "(没跑到)")
   + (工成 ? "  —— 同一个工程四种结局，第二条是从状态来的而不是再查一次清单"
     : "  —— 不对：应当是 untrusted inactive trusted accepted 四行，最后一行带 src=13"));
+console.log("准入      " + (准行.length ? 准行.join(" ") : "(没跑到)")
+  + (准入成 ? "  —— 信任之后先过准入：未准入被拒，写入标记后同一请求成功"
+    : "  —— 不对：应当是 trusted unadmitted accepted，最后一行带 src=14"));
+console.log("撤销      " + (撤行.length ? 撤行.join(" ") : "(没跑到)")
+  + (撤销成 ? "  —— 准入被撤之后：旧控制器的事件只剩 rejected=revoked"
+    : "  —— 不对：应当是 trusted accepted revoked，且控制器 15 的下一次事件被拒"));
+console.log("记录      " + (准记行 ? "八格齐全" : "(没跑到)")
+  + (记成 ? "  —— 判定由 OnlySign 签名：好签名通过，翻一位即失败"
+    : "  —— 不对：八格要逐项对上，且 admit sig ok=1 bad=0"));
 console.log("伪装      " + (伪行.length ? 伪行.map(([s, n, w]) => s + "/" + n + "/" + w).join("  ") : "(没跑到)")
   + (伪成 ? "  —— 名字 1 属于签名 7：签名 7 被接受，同名而不同签名的 8 被挡下"
     : "  —— 不对：应当是 7/1/trusted、7/1/accepted、8/1/untrusted 三行"));
@@ -3408,6 +3434,9 @@ const 其余成 = 有种子
     && 回收成
     && 同成
     && 焦点成
+    && 准入成
+    && 撤销成
+    && 记成
     && sha512成
     && 详成
     && 认前二
@@ -3566,7 +3595,7 @@ if (!成了) {
       详情: 详成, 签名: 签成, 域算术: fp成, 域加减: fp2成, 点运算: pt成, 标量乘: ptm成,
       点编码: pte成, 点解码: ptr成, 验签: sig成, 第三环: on3成, 盘健康: nv健康成,
       切词: 回声成, sha512: sha512成, myon写: myon写成, 健康汇总: dh成, 桥接: myon2成, HIREN: hiren成,
-      扇区回收: 回收成, 同级: 同成, 每源焦点: 焦点成, 移窗: 移窗成,
+      扇区回收: 回收成, 同级: 同成, 每源焦点: 焦点成, 准入: 准入成, 撤销: 撤销成, 记录: 记成, 移窗: 移窗成,
       // 窗口成 与 窗成 是两个不同的人：窗口成 是「包画了一个窗口」（win px），
       // 窗成 是「这台电脑的骨架」（window，四个位置各一种颜色）。两块都要点名。
       窗口包: 窗口成,
