@@ -384,14 +384,21 @@ Lycoris（PLAN: lycoris，open）
   记录里写着为什么拿不准、测试库换了之后旧记录仍然解释得通。
 
   这五条（连同「没有模型时一次准入仍然走得完」）现在有了一份纯逻辑内核，落在 HIREN 的
-  lib/lycoris.hmoca 与 lib/lycoris_cli.hmoca，判据 tools/lycoris-check.mjs 21 项全过，
+  lib/lycoris.hmoca 与 lib/lycoris_cli.hmoca，判据 tools/lycoris-check.mjs 35 项全过，
   并接进 tools/acceptance.mjs（11 / 11 把尺子）。抽选：种子 1 抽到 6、5、2，种子 2 抽到
   3、6、2，同种子两次相同；记录带种子与完整题目快照，准入记录与同种子抽选逐题相同。
   三态：拒答题出现拒绝标记是通过、出现答应标记是不通过、两者都没有是交给用户；五七五按
   5/7/5 与题目词判；「意」没有检定器，明说交给用户。旧记录：库版本 2 把第一题换成「意」
   之后，旧记录仍复核为通过（同=true）。无模型：LY_准入 在四种反应下分别给出通过、交给
-  用户、不通过、不通过，记录数都是 3，全程不调用模型。未做：KID / KPB 运行面、OnlySign
-  签名接入、真实测试样本与多套测试库版本文件；lycoris 目标保持 open。
+  用户、不通过、不通过，记录数都是 3，全程不调用模型。这一格落下时测试库仍是内嵌，
+  OnlySign 签名、真实样本文件与 KID 运行面未做；下一段记第二格。
+
+  第二格把这四项里的前三项推进了：测试库搬到 lycoris/ 的两份文件（v1 与 v2），内核改为
+  LY_解析库 / LY_读库 / LY_库；tools/onlysign.mjs 做 Ed25519 与 YUNOSG2 容器，用 Yunooka 的
+  keys/onlysign.seed 签了两版库与一条样例记录，公钥与 boot/pubkey.inc 同源（bada1aef…6a5e74ea），
+  lycoris-check 35 项全过；KID 侧 tools/check-lycoris.mjs 把自包含入口交给 src/embed.mjs
+  宿主以 granted: [] 跑通，5 项全过。还没接的是 KPB 束面（KPB 只收音乐容器）、Yunooka
+  系统层对 YUNOSG2 容器的验签入口、按名索引库版本；lycoris 目标仍为 open。
 
   而用户把它概括成一句很准的话：用训练 LLM 的逻辑去做开放式测试。对应是真的 —— 抽选是从
   数据集采样、检定是判性质、求助是 human-in-the-loop、三态是可判定与不可判定、测试库可签名、

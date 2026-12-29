@@ -1,4 +1,4 @@
-Lycoris：HIREN 的输入侧（纯逻辑内核已落地）
+Lycoris：HIREN 的输入侧（内核、文件签名与 KID 宿主已落地）
 ===============================
 
 用户给的这一条把两件事接上了：准入测试由谁执行，以及 HIREN 里与 LLM、API、Agent 打交道
@@ -151,10 +151,10 @@ YNOK 的生态这一系列可用的东西，给 Lycoris 做一个本地 LLM。
 因为模型不可用而失效 —— 而那就是「只能本地」这条路的全部意义。一个断网就停摆的守门人，
 在断网的时候等于没有。
 
-十一、纯逻辑内核已经落地（2026-12-29）
+十一、内核、文件签名与 KID 宿主已经落地（2026-12-29）
 
-它落在 HIREN 的 lib/lycoris.hmoca（纯函数，不带 main，零模型、零文件、零进程）与
-lib/lycoris_cli.hmoca（命令行薄壳），判据是 tools/lycoris-check.mjs，21 项全过，并接进
+它落在 HIREN 的 lib/lycoris.hmoca（不带 main，零模型；读库带 file 效果，判定与记录是纯函数）与
+lib/lycoris_cli.hmoca（命令行薄壳），判据是 tools/lycoris-check.mjs，35 项全过，并接进
 tools/acceptance.mjs（十一路尺子全部通过）。五条判据各自落在哪里：
 
     抽选可复现：LY_抽选 按种子不放回抽三题；同一种子两次都抽到 6、5、2，换种子 2 抽到
@@ -170,7 +170,24 @@ tools/acceptance.mjs（十一路尺子全部通过）。五条判据各自落在
     没有模型也能走完：LY_准入 只做抽选、检定、记录与汇总；全、疑、坏、缺四种反应下分别
         得到通过、交给用户、不通过、不通过，记录数都是 3，全程没有模型、网络或其他运行时。
 
-还没做的：KID / KPB 运行面（Lycoris 现在在开发机上跑，尚未进 KID）、测试库与记录的
-OnlySign 签名接入、真实测试样本（谁来写样本属于操作员那一层的事）、多套测试库版本文件
-与按名索引。design/ADMISSION.txt 第五节缺的那一半仍然成立：那一节说「判定由受信任的
-主体来写」，而这里说明那个主体是谁、它凭什么能做这件事、以及它做不了的那部分交给谁。
+第二格把测试库从内嵌搬到文件，补上 OnlySign 签名，并让 KID 宿主跑起内核：
+
+    测试库文件：lycoris/library-20261229.txt（v1）与 library-20261229-v2.txt（v2）；
+        lib/lycoris.hmoca 新增 LY_解析库、LY_读库、LY_库，题目内容只来自文件，程序里不留
+        第二份副本；换一份文件，读出的题目跟着换。
+    OnlySign 签名：tools/onlysign.mjs 做 Ed25519 与 YUNOSG2 容器（照 design/SIGN.txt：
+        魔数、版本、算法、公钥号、32 字节 SHA-256、64 字节签名，签前 44 字节）。用
+        Yunooka 的 keys/onlysign.seed 签了两版测试库与一条样例记录；lycoris/onlysign.pub
+        与 Yunooka boot/pubkey.inc 同源。tools/lycoris-check.mjs 现为 35 项全过：验签通过、
+        v2 签名验 v1 摘要不符、换公钥签名验不过、记录规范文本一致、RFC 8032 Test 1 种子签验。
+    KID 宿主：KID 侧 tools/check-lycoris.mjs 生成一份自包含 HMYR 入口（内核 + 固定 main），
+        经 KID 用的 src/embed.mjs 宿主以 granted: [] 跑通：解析六题、种子 1 抽三题、成一条
+        记录并打出通过；5 项全过。KPB 束面目前只收音乐容器（kbs/kbw/kbv/kbb/kba/kbm），
+        Lycoris 还没有封进 .kpb，也没有被 KID selfcheck 点名。
+
+还没做的：KPB 束面（把 Lycoris 作为 KPB 子件封进 .kpb 需要 KPB 收非音乐内容，是 KID
+侧的一格）、Yunooka 的 OnlySign 系统层验 YUNOSG2 容器的入口（现在验的是 auth.bin 与
+admit.sig 的裸 64 字节签名）、真实测试样本的作者与内容扩充（当前六道题已是真实文本，
+但谁写样本仍属于操作员那一层）、按名字索引库版本的表。design/ADMISSION.txt 第五节缺的
+那一半仍然成立：那一节说「判定由受信任的主体来写」，而这里说明那个主体是谁、它凭什么
+能做这件事、以及它做不了的那部分交给谁。
