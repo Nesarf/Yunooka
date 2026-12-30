@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 332
+stage2_sectors equ 334
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -4146,19 +4146,106 @@ exec:
     mov word [slurp_path], 1
     mov word [slurp_path + 2], 0x0030
 .str_put:
+    ; 结果必须落在堆上：slurp_path 是共享缓冲，两个 str() 的结果同时被引用时，
+    ; 后一个会把前一个覆盖掉（长记录的拼接就踩到过）。与 chr 一样每次分配一份。
+    movzx ecx, word [slurp_path]
+    mov rax, rcx
+    shl rax, 1
+    add rax, 2
+    call alloc64
+    mov rdx, rax
+    mov [rdx], cx
+    lea rsi, [slurp_path + 2]
+    lea rdi, [rdx + 2]
+    cld
+    shl rcx, 1
+    rep movsb
     mov rax, 2                      ; 串
-    lea rdx, [slurp_path]
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_to_int:
+    ; 一参：十进制整数字符串（或已是数，原样回来）。前后可带 ASCII 空格，可带负号。
+    ; Lycoris 的库、索引、抽选与记录都用它把题号、版本与时间变成数。
+    ; 非法字面量在这一版交 0 —— 与 str 对负数交 "0" 同一种简化；合法调用不经过它。
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    cmp rax, 1
+    je .ti_done
+    cmp rax, 2
+    jne .ti_zero
+    mov rsi, rdx
+    movzx rcx, word [rsi]
+    add rsi, 2
+    xor r8, r8
+.ti_lead:
+    cmp r8, rcx
+    jae .ti_zero
+    cmp word [rsi + r8 * 2], 0x20
+    jne .ti_sign
+    inc r8
+    jmp .ti_lead
+.ti_sign:
+    xor r9, r9
+    cmp r8, rcx
+    jae .ti_zero
+    cmp word [rsi + r8 * 2], 0x2D
+    jne .ti_digits
+    mov r9d, 1
+    inc r8
+.ti_digits:
+    xor rax, rax
+    xor r10, r10
+.ti_loop:
+    cmp r8, rcx
+    jae .ti_end
+    movzx edx, word [rsi + r8 * 2]
+    cmp edx, 0x30
+    jb .ti_tail
+    cmp edx, 0x39
+    ja .ti_tail
+    sub edx, 0x30
+    imul rax, rax, 10
+    add rax, rdx
+    inc r10
+    inc r8
+    jmp .ti_loop
+.ti_tail:
+    cmp edx, 0x20
+    jne .ti_zero
+    inc r8
+    jmp .ti_loop
+.ti_end:
+    test r10, r10
+    jz .ti_zero
+    test r9, r9
+    jz .ti_pos
+    neg rax
+.ti_pos:
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+.ti_done:
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+.ti_zero:
+    xor edx, edx
+    mov rax, 1
     call push_val
     inc rbx
     jmp .loop
 
 .op_read_text:
+    ; read_text(路径) 或 read_text(路径, 编码)。一参是 Lycoris 读库/索引的用法；
+    ; 编码只是兼容的形式，slurp 自己认 BOM/UTF-8，所以两参时弹出它、剩路径给 slurp。
+    cmp r14, 1
+    je .op_slurp
     cmp r14, 2
     jne .builtin_unknown
     call pop_val                    ; 编码（slurp 自己认 BOM/UTF-8）
-    call pop_val                    ; 路径
-    mov rax, 2
-    call push_val
     mov r14, 1
     jmp .op_slurp
 .op_file_exists:
@@ -4932,6 +5019,51 @@ exec:
     mov word [rdi + 2], 0x003A      ; :
     mov word [rdi + 4], 0x002F      ; /
     xor r8, r8
+    ; 盘上把 Lycoris 的库放在 docs/sub 下（根目录第一扇区没有位置再放一个目录
+    ; 条目）。HIREN 的源码路径是 lycoris/…，所以这里把那个前缀换成
+    ; α:/docs/sub/；其余路径原样拼 α:/。
+    cmp rcx, 8
+    jb .slurp_copy
+    cmp word [rsi + 2], 0x006C      ; l
+    jne .slurp_copy
+    cmp word [rsi + 4], 0x0079      ; y
+    jne .slurp_copy
+    cmp word [rsi + 6], 0x0063      ; c
+    jne .slurp_copy
+    cmp word [rsi + 8], 0x006F      ; o
+    jne .slurp_copy
+    cmp word [rsi + 10], 0x0072     ; r
+    jne .slurp_copy
+    cmp word [rsi + 12], 0x0069     ; i
+    jne .slurp_copy
+    cmp word [rsi + 14], 0x0073     ; s
+    jne .slurp_copy
+    cmp word [rsi + 16], 0x002F     ; /
+    jne .slurp_copy
+    mov word [rdi + 6], 0x0064      ; d
+    mov word [rdi + 8], 0x006F      ; o
+    mov word [rdi + 10], 0x0063     ; c
+    mov word [rdi + 12], 0x0073     ; s
+    mov word [rdi + 14], 0x002F     ; /
+    mov word [rdi + 16], 0x0073     ; s
+    mov word [rdi + 18], 0x0075     ; u
+    mov word [rdi + 20], 0x0062     ; b
+    mov word [rdi + 22], 0x002F     ; /
+    mov r8, 8
+.slurp_map:
+    cmp r8, rcx
+    jae .slurp_map_end
+    mov rax, r8
+    sub rax, 8
+    mov dx, [rsi + 2 + r8 * 2]
+    mov [rdi + 24 + rax * 2], dx
+    inc r8
+    jmp .slurp_map
+.slurp_map_end:
+    mov rax, rcx
+    sub rax, 8
+    mov word [rdi + 24 + rax * 2], 0
+    jmp .slurp_open
 .slurp_copy:
     cmp r8, rcx
     jae .slurp_end
@@ -4941,6 +5073,7 @@ exec:
     jmp .slurp_copy
 .slurp_end:
     mov word [rdi + 6 + rcx * 2], 0 ; 结尾零码元
+.slurp_open:
     ; 到这里路径已拼好，接下来 fs_open_path 的返回值决定成败：零则 r15 = 2。
     push rbx
     call fs_open_path
@@ -15546,7 +15679,31 @@ run_myon_hiren_test:
     call fs_open_path
     test rax, rax
     jz .missing
-    mov r14, [last_addr]
+    ; hiren.hmtn 是数据区末尾的按块读文件：r15 = 起始扇区，rbx = 字节数；last_addr
+    ; 算出来的预读地址已经超出预读区。把包用 ata_read 读进 0x200000 —— 种子
+    ; （0x70000..0x82400）与堆（0x400000 起）之间那块只被页表映着，正好放得下。
+    mov [hiren_load_sec], r15
+    mov [hiren_load_len], rbx
+    mov qword [hiren_load_i], 0
+.load_loop:
+    mov rax, [hiren_load_len]
+    add rax, 511
+    shr rax, 9
+    mov rcx, [hiren_load_i]
+    cmp rcx, rax
+    jae .loaded
+    mov rdi, [hiren_load_sec]
+    add rdi, rcx
+    mov rsi, 0x200000
+    mov rax, rcx
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .loadfail
+    inc qword [hiren_load_i]
+    jmp .load_loop
+.loaded:
+    mov r14, 0x200000
     mov rdi, r14
     mov rsi, seed_magic
     mov rcx, 5
@@ -15705,6 +15862,19 @@ run_myon_hiren_test:
     mov rsi, line_ly_entry_end
     call puts64
 
+    ; Lycoris 行协议的第二块：一行 `lycoris 准入 6 1 20261230 全`，走行协议进 Lycoris
+    ; 内核，看它真的在 YNOK 里给出三题记录与汇总。
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_ly_admit
+    call slice_copy
+    mov rsi, line_ly_admit_begin
+    call puts64
+    call rtc_datetime
+    call .ask_ly
+    mov rsi, line_ly_admit_end
+    call puts64
+
     mov rax, [hiren_save_line]
     mov [sh_line_ptr], rax
     mov qword [pkg_base], 0x70000
@@ -15716,6 +15886,11 @@ run_myon_hiren_test:
 .bad:
     mov qword [pkg_base], 0x70000
     mov rsi, line_hiren_bad
+    call puts64
+    ret
+.loadfail:
+    mov qword [pkg_base], 0x70000
+    mov rsi, line_hiren_loadfail
     call puts64
     ret
 .noline:
@@ -26275,6 +26450,10 @@ name_is_digit: dw 0x0069, 0x0073, 0x005F, 0x0064, 0x0069, 0x0067, 0x0069, 0x0074
 fs_myon_name: dw 0x006D, 0x0079, 0x006F, 0x006E, 0x002E, 0x0068, 0x006D, 0x0074, 0x006E
 myon_dbg_a: dq 0
 hiren_save_line: dq 0
+; hiren 包按块读时的扇区、字节数与已读扇区数。
+hiren_load_sec: dq 0
+hiren_load_len: dq 0
+hiren_load_i: dq 0
 concat_out: dq 0
 concat_len: dq 0
 split_src: dq 0
@@ -26486,6 +26665,7 @@ bi_name_runpkgn: dw 0x0072, 0x0075, 0x006E, 0x0070, 0x006B, 0x0067, 0x006E
 bi_name_claimp: dw 0x0063, 0x006C, 0x0061, 0x0069, 0x006D, 0x0070
 bi_name_lookup: dw 0x006C, 0x006F, 0x006F, 0x006B, 0x0075, 0x0070
 bi_name_str: dw 0x0073, 0x0074, 0x0072
+bi_name_to_int: dw 0x0074, 0x006F, 0x005F, 0x0069, 0x006E, 0x0074
 bi_name_chr: dw 0x0063, 0x0068, 0x0072
 bi_name_slice: dw 0x0073, 0x006C, 0x0069, 0x0063, 0x0065
 bi_name_ord: dw 0x006F, 0x0072, 0x0064
@@ -26574,9 +26754,12 @@ dq exec.op_claimp
 dq 6
 dq bi_name_lookup
 dq exec.op_lookup
-dq 3
-dq bi_name_str
-dq exec.op_str
+    dq 3
+    dq bi_name_str
+    dq exec.op_str
+    dq 6
+    dq bi_name_to_int
+    dq exec.op_to_int
     dq 3
     dq bi_name_chr
     dq exec.op_chr
@@ -27172,12 +27355,17 @@ line_reclaim_fail: db "Yunooka: reclaim fail ", 0
 line_reclaim_over_ok: db "Yunooka: reclaim overwrite ok ", 0
 line_ly_entry_begin: db "Yunooka: lycoris entry begin", 13, 10, 0
 line_ly_entry_end: db "Yunooka: lycoris entry end", 13, 10, 0
+line_ly_admit_begin: db "Yunooka: lycoris admit begin", 13, 10, 0
+line_ly_admit_end: db "Yunooka: lycoris admit end", 13, 10, 0
 line_hiren_missing: db "Yunooka: no docs/hiren.hmtn", 13, 10, 0
 line_hiren_bad: db "Yunooka: hiren bad magic", 13, 10, 0
+line_hiren_loadfail: db "Yunooka: hiren load fail", 13, 10, 0
 line_hiren_nofn: db "Yunooka: hiren no MY_Line", 13, 10, 0
 line_hiren_noline: db "Yunooka: hiren no input line", 13, 10, 0
 line_hiren_badret: db "Yunooka: hiren result kind ", 0
 hiren_probe: db 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 10, 0
+; `lycoris 准入 6 1 20261230 全` 的 UTF-8 字节，与 hiren_probe 同一种行输入。
+hiren_ly_admit: db 0x6C, 0x79, 0x63, 0x6F, 0x72, 0x69, 0x73, 0x20, 0xE5, 0x87, 0x86, 0xE5, 0x85, 0xA5, 0x20, 0x36, 0x20, 0x31, 0x20, 0x32, 0x30, 0x32, 0x36, 0x31, 0x32, 0x33, 0x30, 0x20, 0xE5, 0x85, 0xA8, 0
 hiren_probe_read: db 0xE8, 0xAF, 0xBB, 0xE5, 0x8F, 0x96, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x2F, 0x73, 0x75, 0x62, 0x2F, 0x68, 0x69, 0x72, 0x65, 0x6E, 0x5F, 0x6E, 0x6F, 0x74, 0x65, 0x2E, 0x74, 0x78, 0x74, 10, 0
 hiren_probe_list: db 0xE5, 0x88, 0x97, 0xE5, 0x87, 0xBA, 0x20, 0x64, 0x6F, 0x63, 0x73, 0x20, 0xE7, 0x9B, 0xAE, 0xE5, 0xBD, 0x95, 10, 0
 hiren_probe_check: db 0xE6, 0xA3, 0x80, 0xE6, 0x9F, 0xA5, 0x20, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2E, 0x74, 0x78, 0x74, 10, 0

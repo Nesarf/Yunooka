@@ -1,4 +1,4 @@
-Lycoris：HIREN 的输入侧（内核、文件签名与 KID 宿主已落地）
+Lycoris：HIREN 的输入侧（内核、文件签名、KID 宿主与 YNOK 准入已落地）
 ===============================
 
 用户给的这一条把两件事接上了：准入测试由谁执行，以及 HIREN 里与 LLM、API、Agent 打交道
@@ -228,3 +228,17 @@ LY_LineAt 改调 LY_行处理，形状与 MY_LineAt 相同；反应表抽成内�
 （最后一份在第 1151 号），新包多约 27 扇区，build/ 里的旧包未覆盖，YNOK 镜像这一格没有
 重装；重装前要先把 hiren.hmtn 改为按块读或腾出 27 扇区。仍未做：YNOK 镜像重装、HIREN 的
 测试库/索引/记录签名上 Yunooka 盘、真实样本作者归属；lycoris 目标仍为 open。
+
+第七格（YNOK 侧）把带行协议的包装上镜像，准入在 YNOK 上真的跑起来。hiren.hmtn 改为按块读：
+build.mjs 把它接入「按块读」集合，固件 run_myon_hiren_test 用 fs_open_path 交回的起始扇区
+与字节数逐扇区 ata_read 读进 0x200000。Lycoris 的 index.txt 与两版测试库挂到盘上 docs/sub
+（根目录第一扇区只剩七字节，放不下 lycoris 条目），固件在 slurp 里把以 lycoris/ 开头的路径
+映射到 docs/sub/，HIREN 源码里的路径不用改。YNOK 的 VM 补三处：内建 to_int（十进制整数字符串
+转数）、read_text 允许一参（走 slurp 的 BOM/UTF-8 认法）、str 改为堆分配独立字符串；HIREN 的
+LY_记录文 与 LY_行处理 的长拼接先把用户函数调用收进局部变量，在 YNOK 上记录行不再只剩后半截。
+run.mjs 的 HIREN 行协议判据加 lycoris admit 块（经 LY_LineAt 发准入 6 1 20261230 全，要求
+「准入 判=通过 数=3」、三条 subject=6、verdict=通过、judge=Lycoris），整套 exit 0；
+lycoris-check 48 项、HIREN acceptance 11/11、audit 全过。新包 99 函数、46,479 字节；第二段
+334 扇区（上限 384，余 50），种子从第 343 个扇区起，预读区 128 扇区最后一份在第 1094 号。
+盘上只挂了索引与两版测试库，index.sig、两版库的 .sig 与样例记录的 .sig 仍未上盘；真实样本
+作者归属仍属于操作员那一层；lycoris 目标仍为 open。

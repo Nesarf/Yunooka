@@ -7,12 +7,12 @@ Yunooka 的现在
 数（都是量出来的，不是估的）
 ----------------------------
 
-    判据        159 条，全在 run.mjs 的某条链上
+    判据        177 条，全在 run.mjs 的某条链上
     事件        13 个 event= 行，每一个都有判据在读
-    PLAN        65 个目标：43 done、12 blocked、9 open、1 active
-    第二段      占 236 个扇区，上限 256（余二十格）
-    三条链      引导 1 + 加载器 8 + 主体 236 —— 种子从第 245 个扇区起
-    预读        1024 起盖 59 个扇区（到第 1082），最后一份也在 1082
+    PLAN        68 个目标：46 done、10 blocked、10 open、2 active
+    第二段      占 334 个扇区，上限 384（余五十格）
+    三条链      引导 1 + 加载器 8 + 主体 334 —— 种子从第 343 个扇区起
+    预读        1024 起盖 128 个扇区（到第 1151），最后一份在第 1094 号
     种子        74594 字节、版本 1、202 个函数。真包，不再是占位
     根目录      两个扇区（1025 与 1026），docs 在 1027，数据区从 1028 起
 
@@ -424,6 +424,19 @@ Lycoris（PLAN: lycoris，open）
   11/11 通过。新包 99 函数、46,351 字节（旧包 67 函数、32,640），Yunooka 预读区 128/128
   已满，build/ 里旧包未覆盖、YNOK 镜像未重装；重装前要先把 hiren.hmtn 改为按块读或腾出
   约 27 扇区。仍未做：YNOK 镜像重装、HIREN 签名上 Yunooka 盘；lycoris 目标仍为 open。
+
+  第七格（YNOK 侧）把带行协议的包装上镜像，准入在 YNOK 上真的跑起来：build.mjs 把
+  hiren.hmtn 接入「按块读」，固件 run_myon_hiren_test 用 fs_open_path 交回的起始扇区与
+  字节数逐扇区 ata_read 读进 0x200000；Lycoris 的 index.txt 与两版测试库挂到 docs/sub
+  （根目录第一扇区只剩七字节，放不下 lycoris 条目），固件在 slurp 里把 lycoris/ 前缀映射到
+  docs/sub/。YNOK 的 VM 补三处：内建 to_int（十进制整数字符串转数）、read_text 允许一参
+  （走 slurp 的 BOM/UTF-8 认法）、str 改为堆分配独立字符串；HIREN 的 LY_记录文 与 LY_行处理
+  的长拼接先把用户函数调用收进局部变量，在 YNOK 上记录行不再只剩后半截。run.mjs 的 HIREN
+  行协议判据加 lycoris admit 块（准入 判=通过 数=3、三条 subject=6、verdict=通过、
+  judge=Lycoris），整套 exit 0；lycoris-check 48 项、HIREN acceptance 11/11、audit 全过。
+  新包 99 函数、46,479 字节；第二段 334 扇区（上限 384，余 50），种子从第 343 个扇区起，
+  预读区 128 扇区最后一份在第 1094 号。盘上只挂了索引与两版测试库，签名文件仍未上盘；lycoris
+  目标仍为 open。
 
   而用户把它概括成一句很准的话：用训练 LLM 的逻辑去做开放式测试。对应是真的 —— 抽选是从
   数据集采样、检定是判性质、求助是 human-in-the-loop、三态是可判定与不可判定、测试库可签名、

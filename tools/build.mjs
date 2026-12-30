@@ -3005,6 +3005,24 @@ if (海伦参) {
   海伦字节 = fs.readFileSync(海伦参);
   if (海伦字节.subarray(0, 5).toString("latin1") !== "HMYRB") 失败("--hiren 给的不是 HMYRB 包");
 }
+
+// Lycoris 的三份文件跟着 HIREN 包一起上盘：包在 <仓库>/build/myon_vm.hmtn，库在
+// <仓库>/lycoris/。行协议（LY_LineAt）按 lycoris/index.txt 与两版测试库读它们；
+// 盘上没有这个目录时，lycoris 准入会停在 slurp miss。
+const 莱科丽斯 = (() => {
+  if (!海伦参) return null;
+  const 目录 = path.join(path.dirname(path.resolve(海伦参)), "..", "lycoris");
+  if (!fs.existsSync(目录)) 失败("HIREN 包在，但找不到 lycoris 目录：" + 目录);
+  const 名们 = ["index.txt", "library-20261229.txt", "library-20261229-v2.txt"];
+  for (const 名 of 名们) {
+    if (!fs.existsSync(path.join(目录, 名))) 失败("lycoris 目录缺：" + path.join(目录, 名));
+  }
+  return {
+    索引: fs.readFileSync(path.join(目录, "index.txt")),
+    v1: fs.readFileSync(path.join(目录, "library-20261229.txt")),
+    v2: fs.readFileSync(path.join(目录, "library-20261229-v2.txt")),
+  };
+})();
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -3028,7 +3046,6 @@ const 数据区清单 = [
   { 名: "sign.bin", 内容: 签名清单, 扇区: 1 },
   { 名: "auth.bin", 内容: 第三环签名, 扇区: 1 },
   { 名: "myon.hmtn", 内容: 回声字节, 扇区: 1 },
-  ...(海伦字节.length ? [{ 名: "hiren.hmtn", 内容: 海伦字节 }] : []),
   { 名: "edit.hmtn", 内容: 编辑字节, 扇区: 1 },
   ...外五件.map(([名, 内容]) => ({ 名, 内容, 扇区: 1 })),
   // 一条声明的消息与它的署名。两者分开存：消息是可以公开重算的字节，署名是凭证。
@@ -3056,9 +3073,18 @@ const 数据区清单 = [
   // 两个假名的文件。放在字库之前 —— 它要被预读窗口盖住（字库不用），而字库之前的位置
   // 是唯一一个「推后别人、但不推后按块读的那一份」的地方。
   { 名: "kana.txt", 内容: 假名文本, 扇区: 1 },
-  // 字库放在最后，因为它是唯一一份「按块读」的文件：客人机不靠预读区，而是自己用
-  // ATA 一块一块读。放最后的好处是它长多大都不推别人的扇区号 —— 而它会长到十二兆。
+  // Lycoris 的索引与两版测试库。它们挂在 docs/sub 下（根目录第一扇区只剩七字节，
+  // 放不下一个 lycoris 目录条目）；固件在 slurp 里把 lycoris/ 路径映射到 docs/sub/。
+  ...(莱科丽斯 ? [
+    { 名: "lycorisindex", 内容: 莱科丽斯.索引 },
+    { 名: "lycorisv1", 内容: 莱科丽斯.v1 },
+    { 名: "lycorisv2", 内容: 莱科丽斯.v2 },
+  ] : []),
+  // 字库与 hiren 包按块读：客人机不靠预读区，而是自己用 ATA 一块一块读。放最后的好处
+  // 是它们长多大都不推别人的扇区号 —— 字库会到十二兆，HIREN 包随 Lycoris 行协议涨到
+  // 四十六 KB。固件在 run_myon_hiren_test 里把 hiren 包读进 0x200000。
   { 名: "font.hmft", 内容: 字库文件 },
+  ...(海伦字节.length ? [{ 名: "hiren.hmtn", 内容: 海伦字节 }] : []),
 ];
 let 游 = 数据起;
 for (const f of 数据区清单) {
@@ -3107,7 +3133,7 @@ for (const [名, 变量] of [["core.bin", 核心清单起], ["sign.bin", 签名�
 // 但「按块读」的文件不算进来。字库不进预读区 —— 它由客人机用 ATA 一块一块读，
 // 所以「预读要盖住它」这件事对它没有意义，而全量十二兆也盖不住。把按块读的名字
 // 放成一张表而不是写一句 if：以后再有第二份大文件，加一个名字就够。
-const 按块读 = new Set(["font.hmft"]);
+const 按块读 = new Set(["font.hmft", "hiren.hmtn"]);
 最后一份扇区 = 0;
 {
   let 巡 = 数据起;
@@ -3180,7 +3206,12 @@ if (海伦字节.length) 子位 = 写条目(子目录, 子位, "hiren.hmtn", 0, 
 
 
 const 子目录2 = Buffer.alloc(512);
-写条目(子目录2, 0, "deep.txt", 0, 深层文件起, 深层文件.length);
+let 子位2 = 写条目(子目录2, 0, "deep.txt", 0, 深层文件起, 深层文件.length);
+if (莱科丽斯) {
+  子位2 = 写条目(子目录2, 子位2, "index.txt", 0, 取起("lycorisindex"), 莱科丽斯.索引.length);
+  子位2 = 写条目(子目录2, 子位2, "library-20261229.txt", 0, 取起("lycorisv1"), 莱科丽斯.v1.length);
+  写条目(子目录2, 子位2, "library-20261229-v2.txt", 0, 取起("lycorisv2"), 莱科丽斯.v2.length);
+}
 
 console.log("文件系统  超级块第 " + 文件系统起 + " 号扇区，根目录第 " + 根目录号
   + " 号扇区，docs 目录第 " + 子目录号 + " 号扇区；hello.txt（" + 示例文件.length
