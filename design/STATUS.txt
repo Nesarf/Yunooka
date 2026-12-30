@@ -412,6 +412,12 @@ Lycoris（PLAN: lycoris，open）
   签名与摘要错配。还没接的是 KPB 束面（KPB 只收音乐容器）与 HIREN 签名上 Yunooka 盘；
   lycoris 目标仍为 open。
 
+  第五格（KID 侧）补上 KPB 束面：KID 的 KPB 媒体种类加 kbl（Lycoris 测试库），JS 与
+  Rust 两份同规则解析自证替代音频重放，kpb-build / kpb-verify / kpb-install 都按自证
+  裁决；KID selfcheck 791 项全过（原 785 加六条 kbl 判据），KID check-lycoris 8 项全过
+  （readKbl 读 HIREN 的 v1 四拒两句、v2 三拒两句一意、坏句被拒）。仍未做：HIREN 的
+  测试库/索引/记录签名上 Yunooka 盘；lycoris 目标仍为 open。
+
   而用户把它概括成一句很准的话：用训练 LLM 的逻辑去做开放式测试。对应是真的 —— 抽选是从
   数据集采样、检定是判性质、求助是 human-in-the-loop、三态是可判定与不可判定、测试库可签名、
   记录带抽中什么是可复现。但它是反向的，而这一点比相似更要紧：不更新权重（它不训练那个

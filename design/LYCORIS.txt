@@ -205,3 +205,14 @@ LY_测试库() 按名字 current，LY_按名(名) 按名字取，名字或版本
 成别的版本。tools/lycoris-check.mjs 现为 44 项全过：索引三项、按名与按版本逐题相同、
 换一份索引读到索引指的文件、索引签名通过而改过的索引摘要不符。还没做的：KPB 束面、
 HIREN 的测试库/索引/记录签名上 Yunooka 盘、真实测试样本的作者归属。
+
+第五格（KID 侧）补上 KPB 束面：KPB 是 KID 的扩展工具集，Lycoris 是它的输入侧子件，
+所以束里可以带 Lycoris 测试库。KID 的媒体种类加了 kbl：自证不重放音频，改为解析题目
+并逐题验收（拒题要同时有要点与反标，句题要点须为 5,7,5 且有主题词，意题只要题面与
+性质；题号重复、缺 end、非 UTF-8 都带行号拒绝）。KID 的 deps/decoders/kb-lycoris.mjs
+与 rust/decoders/src/kpb.rs 各有一份同规则的解析器，kpb-build、kpb-verify、kpb-install
+三处按自证裁决，Rust 桥与 JS 回退路都得同一结果。判据：KID selfcheck 791 项全过（原
+785 加六条 kbl：好束自证、verify 通过、JS 路一致、坏库 5,6,5 在 build/verify/install
+三处被拒并点名 test 2）；KID 的 check-lycoris 8 项全过（readKbl 读 HIREN 的 v1 得四拒
+两句、v2 得三拒两句一意、坏句被拒）。还没做的只剩 HIREN 的测试库/索引/记录签名上
+Yunooka 盘与真实样本作者归属；lycoris 目标仍为 open。
