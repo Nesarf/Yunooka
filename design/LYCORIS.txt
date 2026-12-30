@@ -196,3 +196,12 @@ onlysign3 yunosg2 digest=ok，摘要翻一位必须在摘要这一步被挡下�
 同一把 OnlySign 公钥。design/ADMISSION.txt 第五节缺的那一半仍然成立：那一节说「判定由
 受信任的主体来写」，而这里说明那个主体是谁、它凭什么能做这件事、以及它做不了的那部分
 交给谁。
+
+第四格补上 KID selfcheck 接线与按名索引库版本表：KID 的 selfcheck 现在跑 check-lycoris
+探针（整份 785 项全过，lycoris 段 5 项全过），并把「通过数至少 5、退出码 0、未安装放行」
+与 himeyuri 那一条对齐。HIREN 新增 lycoris/index.txt 与它的 OnlySign 签名：一行「名字 版本
+文件」，文件列是相对仓库根的路径（可带空格）；LY_库(版本) 按版本号在索引里找第一项，
+LY_测试库() 按名字 current，LY_按名(名) 按名字取，名字或版本不在索引里时返回空表，不回落
+成别的版本。tools/lycoris-check.mjs 现为 44 项全过：索引三项、按名与按版本逐题相同、
+换一份索引读到索引指的文件、索引签名通过而改过的索引摘要不符。还没做的：KPB 束面、
+HIREN 的测试库/索引/记录签名上 Yunooka 盘、真实测试样本的作者归属。
