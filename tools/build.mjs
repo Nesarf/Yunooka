@@ -2729,15 +2729,27 @@ let 签名起 = 0;       // 同上
 // 改对。第三环挡的是这一手：对 sign.bin 的内容签一次名，公钥内嵌在第二段里。
 //
 // 种子与公钥那一段在文件开头（它必须跑在 nasm 之前），这里只用它们签清单。
-const 第三环签 = edSign(new Uint8Array(第三环种子), 签名清单.subarray(0, 签位));
-const 第三环签名 = Buffer.from(第三环签.signature);
+//
+// auth.bin 用 YUNOSG2 容器（design/SIGN.txt 第三节）：魔数、版本 1、算法 2（Ed25519）、
+// 公钥号 0、被签对象 sign.bin 的 SHA-256、64 字节签名。签名覆盖前 44 字节（头加摘要），
+// 验签先比摘要再验签；这样「摘要对不上」与「签名不对」在串口上是两种失败。
+const 第三环摘要 = crypto.createHash("sha256").update(签名清单.subarray(0, 签位)).digest();
+const 第三环头 = Buffer.alloc(44);
+第三环头.write("YUNOSG2\0", 0, "latin1");
+第三环头.writeUInt16LE(1, 8);      // 版本 1
+第三环头.writeUInt8(2, 10);        // 算法 2 = Ed25519
+第三环头.writeUInt8(0, 11);        // 公钥号 0 = 第二段里那一个常量
+第三环摘要.copy(第三环头, 12);
+const 第三环签 = edSign(new Uint8Array(第三环种子), new Uint8Array(第三环头));
+const 第三环签名 = Buffer.concat([第三环头, Buffer.from(第三环签.signature)]);
 
-// --authbreak：把签名的第一个字节翻一位。
+// --authbreak：把签名段的第一个字节（偏移 44）翻一位；头与摘要不变，所以失败一定落在
+// 验签本身，不会被摘要检查提前挡下。
 //
 // 它是第三环唯一的验红手段，而这一环需要两条判据：正常那一趟必须绿（否则这一环只是
 // 把一切判死），破签那一趟必须红（否则一个「永远通过」的实现也是绿的，而它与真正的
 // 验签在正常那一趟上完全一样）。
-if (process.argv.includes("--authbreak")) 第三环签名[0] ^= 0x01;
+if (process.argv.includes("--authbreak")) 第三环签名[44] ^= 0x01;
 
 // ---- 声明的一条示例，以及它的署名 ----
 //

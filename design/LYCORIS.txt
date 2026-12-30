@@ -186,8 +186,13 @@ tools/acceptance.mjs（十一路尺子全部通过）。五条判据各自落在
         Lycoris 还没有封进 .kpb，也没有被 KID selfcheck 点名。
 
 还没做的：KPB 束面（把 Lycoris 作为 KPB 子件封进 .kpb 需要 KPB 收非音乐内容，是 KID
-侧的一格）、Yunooka 的 OnlySign 系统层验 YUNOSG2 容器的入口（现在验的是 auth.bin 与
-admit.sig 的裸 64 字节签名）、真实测试样本的作者与内容扩充（当前六道题已是真实文本，
-但谁写样本仍属于操作员那一层）、按名字索引库版本的表。design/ADMISSION.txt 第五节缺的
-那一半仍然成立：那一节说「判定由受信任的主体来写」，而这里说明那个主体是谁、它凭什么
-能做这件事、以及它做不了的那部分交给谁。
+侧的一格）、真实测试样本的作者与内容扩充（当前六道题已是真实文本，但谁写样本仍属于
+操作员那一层）、按名字索引库版本的表。
+
+第三格补上了 Yunooka 系统层的验签入口：第三环的 auth.bin 改成 108 字节的 YUNOSG2 容器，
+签的是 sign.bin 的 SHA-256 与固定的头；固件先比摘要再验签名，正常那趟多打一行
+onlysign3 yunosg2 digest=ok，摘要翻一位必须在摘要这一步被挡下，--authbreak 翻签名后
+报 bad where=4。HIREN 的 Lycoris 测试库与记录签名还没上 Yunooka 盘，验的是同一种容器、
+同一把 OnlySign 公钥。design/ADMISSION.txt 第五节缺的那一半仍然成立：那一节说「判定由
+受信任的主体来写」，而这里说明那个主体是谁、它凭什么能做这件事、以及它做不了的那部分
+交给谁。

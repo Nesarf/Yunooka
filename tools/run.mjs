@@ -1556,8 +1556,10 @@ const sig成 = sig行.length === 3
 //
 // 正常那一趟必须 ok。破签那一趟（build --authbreak）由 build 那边验证，不在这一条
 // 里面：一次运行只能处在一种处境，而两种处境的期望值相反。
-const on3成 = /^Yunooka: event=onlysign3 ok$/m.test(读到);
-const on3红 = /^Yunooka: event=onlysign3 bad where=(\d+)$/.exec(读到);
+const on3成 = /^Yunooka: event=onlysign3 ok\r?$/m.test(读到);
+// 第三环的容器：先比摘要、再验签名；这一行只说摘要那一步过了。
+const on3容 = /^Yunooka: event=onlysign3 yunosg2 digest=ok\r?$/m.test(读到);
+const on3红 = /^Yunooka: event=onlysign3 bad where=(\d+)\r?$/m.exec(读到);
 
 // 盘的健康：NVMe 的 SMART / Health 日志（Get Log Page，LID 2）。
 //
@@ -3250,7 +3252,7 @@ console.log("验签      " + (sig行.length ? sig行.length + " 组" : "(没跑�
   + (sig成 ? "  —— RFC 8032 三组全过，而每组翻一位之后全不过"
     : "  —— 不对：三组里有一组的 ok 不是 1，或者翻一位之后 bad 不是 0"));
 console.log("第三环    " + (on3成 ? "通过" : on3红 ? "拒绝（where=" + on3红[1] + "）" : "(没跑到)")
-  + (on3成 ? "  —— auth.bin 的签名对得上 sign.bin，公钥内嵌在第二段里"
+ + (on3成 ? "  —— auth.bin 是 YUNOSG2 容器：摘要对得上 sign.bin，签名通过，公钥内嵌在第二段里"
     : "  —— 不对：要么签名文件缺了，要么签名与清单对不上"));
 console.log("盘的健康  " + (nvSmstat行 ? "status=" + nvSmstat行[1] : "(没跑到)")
   + (nv健康成 ? "  —— 命令发了、被接受了；这块盘的 SMART 页是空实现（内容仍是上一条命令的）"
@@ -3425,6 +3427,7 @@ const 其余成 = 有种子
     && ptr成
     && sig成
     && on3成
+    && on3容
     && nv健康成
     && dh成
     && 回声成

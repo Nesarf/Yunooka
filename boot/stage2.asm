@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 331
+stage2_sectors equ 332
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -18284,7 +18284,8 @@ run_sign_test:
 ;
 ; 前两环都在「盘上有一份清单」这个层面：core.bin 说文件与清单是否一致，sign.bin 说
 ; 清单自己有没有被动过。而 sign.bin 本身也会被一起重算 —— 下决心的人可以把两份一起
-; 改对。第三环挡的是这一手：auth.bin 里是对 sign.bin 内容的 Ed25519 签名。
+; 改对。第三环挡的是这一手：auth.bin 是 YUNOSG2 容器，签的是 sign.bin 的 SHA-256
+; 摘要与固定的头。先比摘要，再验签名；两种失败在串口上分得开。
 ;
 ; 公钥为什么不放盘上：放上去的话，改盘的人可以把公钥与签名一起换掉，而这一环就退化
 ; 成第二环。公钥内嵌在第二段里，要伪造就必须改第二段 —— 而第二段是从引导扇区读进来
@@ -18293,7 +18294,60 @@ run_sign_test:
 ; 两条判据缺一不可：
 ;   一、正常那一趟必须通过 —— 否则这一环只是把一切判死；
 ;   二、签名被改一位的那一趟必须红（build 的 --authbreak）—— 否则一个「永远通过」
-;      的实现也是绿的，而它与真正的验签在正常那一趟上完全一样。
+;      的实现也是绿的，而它与真正的验签在正常那一趟上完全一样；
+;   三、容器摘要被改一位的那一趟也必须在摘要这一步被挡下。
+
+; 验证一个 YUNOSG2 容器。输入：auth_buf 装 108 字节容器，sig_cat 装被签对象，
+; auth_objlen 是对象长度。出 rax：0 通过、1 格式不对、2 摘要不符、3 签名不对。
+; 先比 32 字节摘要（便宜），过了才把前 44 字节交给 pt_verify（贵）—— 这是
+; design/SIGN.txt 第三节那条「先比摘要」落到指令上的样子。
+onlysign_verify:
+    mov rax, 0x003247534F4E5559     ; "YUNOSG2\0" 的小端 qword
+    cmp [auth_buf], rax
+    jne .fmt
+    cmp word [auth_buf + 8], 1
+    jne .fmt
+    cmp byte [auth_buf + 10], 2
+    jne .fmt
+    cmp byte [auth_buf + 11], 0
+    jne .fmt
+
+    lea rdi, [sig_cat]
+    mov rcx, [auth_objlen]
+    call sha256
+    lea rsi, [sha_out]
+    lea rdi, [auth_buf + 12]
+    mov ecx, 32
+    cld
+    repe cmpsb
+    jne .digest
+
+    lea rsi, [auth_buf]
+    lea rdi, [sig_msg]
+    mov ecx, 44
+    cld
+    rep movsb
+    mov qword [sig_msglen], 44
+    lea rsi, [auth_buf + 44]
+    lea rdi, [sig_sig]
+    mov ecx, 64
+    cld
+    rep movsb
+    call pt_verify
+    test rax, rax
+    jz .sig
+    xor rax, rax
+    ret
+.fmt:
+    mov rax, 1
+    ret
+.digest:
+    mov rax, 2
+    ret
+.sig:
+    mov rax, 3
+    ret
+
 run_onlysign3_test:
     lea rdi, [sig_pk]
     lea rsi, [onlysign_pubkey]
@@ -18301,35 +18355,54 @@ run_onlysign3_test:
     cld
     rep movsd
 
+    ; 一、被签对象 sign.bin 先进 sig_cat；验签消息要另用 sig_msg，不能同处一格。
+    mov rdi, fs_sign_path
+    call fs_open_path
+    test rax, rax
+    jz .nolist
+    mov rcx, rbx
+    cmp rcx, 512
+    ja .nolist
+    mov [auth_objlen], rbx
+    mov rsi, [last_addr]
+    lea rdi, [sig_cat]
+    cld
+    rep movsb
+
+    ; 二、auth.bin 是 108 字节的容器。
     mov rdi, fs_auth_path
     call fs_open_path
     test rax, rax
     jz .noauth
     mov rcx, rbx
-    cmp rcx, 64
+    cmp rcx, 108
     jne .badsig
     mov rsi, [last_addr]
-    lea rdi, [sig_sig]
+    lea rdi, [auth_buf]
     cld
     rep movsb
 
-    mov rdi, fs_sign_path
-    call fs_open_path
+    ; 三、好容器通过。
+    call onlysign_verify
     test rax, rax
-    jz .nolist
-    mov [sig_msglen], rbx
-    mov rsi, [last_addr]
-    lea rdi, [sig_msg]
-    mov rcx, rbx
-    cld
-    rep movsb
+    jnz .badkind
 
-    call pt_verify
-    test rax, rax
-    jz .bad
+    ; 四、摘要翻一位，必须在摘要这一步被挡下（返回 2），不能走到验签。
+    xor byte [auth_buf + 12], 1
+    call onlysign_verify
+    cmp rax, 2
+    jne .badsig
+    xor byte [auth_buf + 12], 1
+
+    mov rsi, line_onlysign3_yunosg2
+    call puts64
     mov rsi, line_onlysign3_ok
     call puts64
     ret
+.badkind:
+    cmp rax, 3
+    je .bad
+    jmp .badsig
 .bad:
     ; where 是验签自己报的「走到第几步」。它在正常那一趟没有意义，而在红的那一趟
     ; 是唯一的线索 —— 没有它，一个「签名不对」可以是链上任何一层的意思。
@@ -27292,6 +27365,7 @@ line_sign_bad_n: db "Yunooka: event=onlysign badcount=", 0
 line_sign_nosign: db "Yunooka: event=onlysign nosign", 13, 10, 0
 line_sign_nomagic: db "Yunooka: event=onlysign nomagic", 13, 10, 0
 line_onlysign3_ok: db "Yunooka: event=onlysign3 ok", 13, 10, 0
+line_onlysign3_yunosg2: db "Yunooka: event=onlysign3 yunosg2 digest=ok", 13, 10, 0
 line_onlysign3_bad: db "Yunooka: event=onlysign3 bad where=", 0
 line_onlysign3_noauth: db "Yunooka: event=onlysign3 noauth", 13, 10, 0
 line_onlysign3_badsig: db "Yunooka: event=onlysign3 badsig", 13, 10, 0
@@ -27613,6 +27687,10 @@ sig_pk: times 32 db 0
 sig_sig: times 64 db 0
 sig_msg: times 512 db 0
 sig_msglen: dq 0
+; YUNOSG2 容器与它签的对象：auth_buf 装 108 字节容器，sig_cat 装 sign.bin，
+; auth_objlen 是对象长度。验签消息放 sig_msg，不复用对象存放的位置。
+auth_buf: times 108 db 0
+auth_objlen: dq 0
 ; 准入记录：八个 u64 —— 主体、测试种类、输入摘要、反应、拒绝了什么、判定、判定者、时间。
 admit_rec: times 8 dq 0
 sig_res: dq 0
@@ -28234,5 +28312,3 @@ seed_bytes: dd 0
 ; 上限 = 引导之后那一段占的字节数。它与 boot.asm 里那句 mov al、build.mjs 里的上限、
 ; 以及种子的起始扇区是同一组数 —— 四个数字一起改，少一个就会在别处报出来。
 times ((($-$$)+511)/512)*512-($-$$) db 0
-
-

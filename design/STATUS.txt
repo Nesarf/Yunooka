@@ -397,8 +397,13 @@ Lycoris（PLAN: lycoris，open）
   LY_解析库 / LY_读库 / LY_库；tools/onlysign.mjs 做 Ed25519 与 YUNOSG2 容器，用 Yunooka 的
   keys/onlysign.seed 签了两版库与一条样例记录，公钥与 boot/pubkey.inc 同源（bada1aef…6a5e74ea），
   lycoris-check 35 项全过；KID 侧 tools/check-lycoris.mjs 把自包含入口交给 src/embed.mjs
-  宿主以 granted: [] 跑通，5 项全过。还没接的是 KPB 束面（KPB 只收音乐容器）、Yunooka
-  系统层对 YUNOSG2 容器的验签入口、按名索引库版本；lycoris 目标仍为 open。
+  宿主以 granted: [] 跑通，5 项全过。
+
+  第三格把 Yunooka 系统层的验签入口补上：第三环的 auth.bin 从裸 64 字节签名改成 108
+  字节的 YUNOSG2 容器，签 sign.bin 的 SHA-256 与固定头；固件先比摘要再验签，正常那趟
+  多打一行 onlysign3 yunosg2 digest=ok，摘要翻一位被挡下，--authbreak 翻签名后报
+  bad where=4。HIREN 的测试库与记录签名还没上 Yunooka 盘，验的是同一种容器与同一把公钥。
+  还没接的是 KPB 束面（KPB 只收音乐容器）与按名索引库版本；lycoris 目标仍为 open。
 
   而用户把它概括成一句很准的话：用训练 LLM 的逻辑去做开放式测试。对应是真的 —— 抽选是从
   数据集采样、检定是判性质、求助是 human-in-the-loop、三态是可判定与不可判定、测试库可签名、
