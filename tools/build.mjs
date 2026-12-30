@@ -3006,21 +3006,30 @@ if (海伦参) {
   if (海伦字节.subarray(0, 5).toString("latin1") !== "HMYRB") 失败("--hiren 给的不是 HMYRB 包");
 }
 
-// Lycoris 的三份文件跟着 HIREN 包一起上盘：包在 <仓库>/build/myon_vm.hmtn，库在
-// <仓库>/lycoris/。行协议（LY_LineAt）按 lycoris/index.txt 与两版测试库读它们；
-// 盘上没有这个目录时，lycoris 准入会停在 slurp miss。
+// Lycoris 的八份文件跟着 HIREN 包一起上盘：包在 <仓库>/build/myon_vm.hmtn，库在
+// <仓库>/lycoris/。行协议（LY_LineAt）按 lycoris/index.txt 与两版测试库读它们，
+// 第三环同款 YUNOSG2 验签在 YNOK 上验索引、两版测试库与样例记录各自的 .sig
+// （design/LYCORIS.txt 第八格）。盘上没有这个目录时，准入会停在 slurp miss、
+// 签名那一块会停在 missing。
 const 莱科丽斯 = (() => {
   if (!海伦参) return null;
   const 目录 = path.join(path.dirname(path.resolve(海伦参)), "..", "lycoris");
   if (!fs.existsSync(目录)) 失败("HIREN 包在，但找不到 lycoris 目录：" + 目录);
-  const 名们 = ["index.txt", "library-20261229.txt", "library-20261229-v2.txt"];
+  const 名们 = [
+    "index.txt", "index.sig",
+    "library-20261229.txt", "library-20261229.sig",
+    "library-20261229-v2.txt", "library-20261229-v2.sig",
+    "record-20261229.txt", "record-20261229.sig",
+  ];
   for (const 名 of 名们) {
     if (!fs.existsSync(path.join(目录, 名))) 失败("lycoris 目录缺：" + path.join(目录, 名));
   }
+  const 读 = (名) => fs.readFileSync(path.join(目录, 名));
   return {
-    索引: fs.readFileSync(path.join(目录, "index.txt")),
-    v1: fs.readFileSync(path.join(目录, "library-20261229.txt")),
-    v2: fs.readFileSync(path.join(目录, "library-20261229-v2.txt")),
+    索引: 读("index.txt"), 索引签: 读("index.sig"),
+    v1: 读("library-20261229.txt"), v1签: 读("library-20261229.sig"),
+    v2: 读("library-20261229-v2.txt"), v2签: 读("library-20261229-v2.sig"),
+    记录: 读("record-20261229.txt"), 记录签: 读("record-20261229.sig"),
   };
 })();
 const 数据区清单 = [
@@ -3073,12 +3082,18 @@ const 数据区清单 = [
   // 两个假名的文件。放在字库之前 —— 它要被预读窗口盖住（字库不用），而字库之前的位置
   // 是唯一一个「推后别人、但不推后按块读的那一份」的地方。
   { 名: "kana.txt", 内容: 假名文本, 扇区: 1 },
-  // Lycoris 的索引与两版测试库。它们挂在 docs/sub 下（根目录第一扇区只剩七字节，
-  // 放不下一个 lycoris 目录条目）；固件在 slurp 里把 lycoris/ 路径映射到 docs/sub/。
+  // Lycoris 的索引、两版测试库、样例记录与它们各自的 YUNOSG2 容器。它们挂在
+  // docs/sub 下（根目录第一扇区只剩七字节，放不下一个 lycoris 目录条目）；固件在
+  // slurp 里把 lycoris/ 路径映射到 docs/sub/，签名那一块也照这个位置读。
   ...(莱科丽斯 ? [
     { 名: "lycorisindex", 内容: 莱科丽斯.索引 },
+    { 名: "lycorisindexsig", 内容: 莱科丽斯.索引签 },
     { 名: "lycorisv1", 内容: 莱科丽斯.v1 },
+    { 名: "lycorisv1sig", 内容: 莱科丽斯.v1签 },
     { 名: "lycorisv2", 内容: 莱科丽斯.v2 },
+    { 名: "lycorisv2sig", 内容: 莱科丽斯.v2签 },
+    { 名: "lycorisrec", 内容: 莱科丽斯.记录 },
+    { 名: "lycorisrecsig", 内容: 莱科丽斯.记录签 },
   ] : []),
   // 字库与 hiren 包按块读：客人机不靠预读区，而是自己用 ATA 一块一块读。放最后的好处
   // 是它们长多大都不推别人的扇区号 —— 字库会到十二兆，HIREN 包随 Lycoris 行协议涨到
@@ -3209,8 +3224,13 @@ const 子目录2 = Buffer.alloc(512);
 let 子位2 = 写条目(子目录2, 0, "deep.txt", 0, 深层文件起, 深层文件.length);
 if (莱科丽斯) {
   子位2 = 写条目(子目录2, 子位2, "index.txt", 0, 取起("lycorisindex"), 莱科丽斯.索引.length);
+  子位2 = 写条目(子目录2, 子位2, "index.sig", 0, 取起("lycorisindexsig"), 莱科丽斯.索引签.length);
   子位2 = 写条目(子目录2, 子位2, "library-20261229.txt", 0, 取起("lycorisv1"), 莱科丽斯.v1.length);
-  写条目(子目录2, 子位2, "library-20261229-v2.txt", 0, 取起("lycorisv2"), 莱科丽斯.v2.length);
+  子位2 = 写条目(子目录2, 子位2, "library-20261229.sig", 0, 取起("lycorisv1sig"), 莱科丽斯.v1签.length);
+  子位2 = 写条目(子目录2, 子位2, "library-20261229-v2.txt", 0, 取起("lycorisv2"), 莱科丽斯.v2.length);
+  子位2 = 写条目(子目录2, 子位2, "library-20261229-v2.sig", 0, 取起("lycorisv2sig"), 莱科丽斯.v2签.length);
+  子位2 = 写条目(子目录2, 子位2, "record-20261229.txt", 0, 取起("lycorisrec"), 莱科丽斯.记录.length);
+  写条目(子目录2, 子位2, "record-20261229.sig", 0, 取起("lycorisrecsig"), 莱科丽斯.记录签.length);
 }
 
 console.log("文件系统  超级块第 " + 文件系统起 + " 号扇区，根目录第 " + 根目录号

@@ -738,7 +738,9 @@ for (let i = 0; i < 400; i++) {
       && /Yunooka: nolock ok/.test(读到)
       && /Yunooka: mbox ready[\s\S]*?Yunooka: event src=5 kind=key/.test(读到)
       && /Yunooka: focus ready[\s\S]*?Yunooka: focus px/.test(读到)
-      && (!fs.existsSync(path.join(建, "hiren.hmtn")) || /Yunooka: hiren kbd end[\s\S]*?Yunooka: lycoris admit end/.test(读到));
+      && (!fs.existsSync(path.join(建, "hiren.hmtn"))
+        || (/Yunooka: hiren kbd end[\s\S]*?Yunooka: lycoris admit end/.test(读到)
+          && /Yunooka: lycoris sig ok=4 digest=2 cross=2 sigbad=3/.test(读到)));
     if (交互完 && 全程.every((s) => 读到.includes(s)) && 步数 >= 4 && 结果数 >= 2 && 按名数 >= 2) break;
   }
 }
@@ -1655,6 +1657,7 @@ const hiren缺块 = 取hiren块("Yunooka: hiren miss begin", "Yunooka: hiren mis
 const hiren键块 = 取hiren块("Yunooka: hiren kbd begin", "Yunooka: hiren kbd end");
 const hirenLy块 = 取hiren块("Yunooka: lycoris entry begin", "Yunooka: lycoris entry end");
 const hirenLyAdmit块 = 取hiren块("Yunooka: lycoris admit begin", "Yunooka: lycoris admit end");
+const hirenLySig块 = 取hiren块("Yunooka: lycoris sig begin", "Yunooka: lycoris sig end");
 const 回收行 = /Yunooka: reclaim (ok|fail) (\d+) (\d+)/.exec(读到);
 const 回收覆行 = /Yunooka: reclaim overwrite ok (\d+)/.exec(读到);
 const 回收成 = 回收行 !== null && 回收行[1] === "ok"
@@ -1728,9 +1731,10 @@ const hiren成 = !有hiren包 || (
   && (hirenLyAdmit块.match(/subject=6 /g) || []).length === 3
   && hirenLyAdmit块.includes("verdict=通过")
   && hirenLyAdmit块.includes("judge=Lycoris")
+  && hirenLySig块.includes("lycoris sig ok=4 digest=2 cross=2 sigbad=3")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行、Lycoris 入口与准入、文件命令十段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行、Lycoris 入口、准入与四份签名、文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }

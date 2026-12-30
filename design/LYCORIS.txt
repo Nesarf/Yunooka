@@ -1,4 +1,4 @@
-Lycoris：HIREN 的输入侧（内核、文件签名、KID 宿主与 YNOK 准入已落地）
+Lycoris：HIREN 的输入侧（内核、文件签名、KID 宿主、YNOK 准入与盘上验签已落地）
 ===============================
 
 用户给的这一条把两件事接上了：准入测试由谁执行，以及 HIREN 里与 LLM、API、Agent 打交道
@@ -242,3 +242,14 @@ lycoris-check 48 项、HIREN acceptance 11/11、audit 全过。新包 99 函数�
 334 扇区（上限 384，余 50），种子从第 343 个扇区起，预读区 128 扇区最后一份在第 1094 号。
 盘上只挂了索引与两版测试库，index.sig、两版库的 .sig 与样例记录的 .sig 仍未上盘；真实样本
 作者归属仍属于操作员那一层；lycoris 目标仍为 open。
+
+第八格（YNOK 侧）把签名也挂上盘，并用第三环同一条 YUNOSG2 验签在 YNOK 上验：docs/sub 多了
+index.sig、library-20261229.sig、library-20261229-v2.sig、record-20261229.txt 与
+record-20261229.sig。固件 run_lycoris_sig_test 走 onlysign_verify（公钥仍是内嵌的
+onlysign_pubkey）；被签对象最长 1155 字节，所以 sig_cat 从 512 扩到 2048。判据四层：
+四份对象各自验签通过（ok=4）；index 的摘要翻一位返回 2（digest=2，且翻位前把对象重新读回
+sig_cat，因为 pt_verify 会拿它当过草稿）；用 v1 的对象配 v2 的容器返回 2（cross=2）；
+v2 的签名翻一位返回 3（sigbad=3）。run.mjs 的 lycoris sig 块要求
+「lycoris sig ok=4 digest=2 cross=2 sigbad=3」，整套 exit 0，audit 177 条全过。第二段
+339 扇区（上限 384，余 45），种子从第 348 个扇区起，预读区 128 扇区最后一份在第 1099 号。
+真实样本作者归属仍属于操作员那一层；lycoris 目标仍为 open。

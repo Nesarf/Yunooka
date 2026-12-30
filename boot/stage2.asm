@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 334
+stage2_sectors equ 339
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -875,6 +875,9 @@ long_entry:
     ; 第三环紧跟在第二环后面：它要读的 sign.bin 正是上一行刚刚逐项核对过的那一份。
     ; 顺序反过来的话，第三环会给一份还没被第二环看过的清单作证 —— 而那不是它该答的问题。
     call run_onlysign3_test
+    ; Lycoris 的四份 .sig 也过同一条 onlysign_verify：它们签的是索引、两版测试库
+    ; 与样例记录，比 sign.bin 大，sig_cat 已从 512 扩到 2048。
+    call run_lycoris_sig_test
     ; SHA-512 回到主链上了。
     ;
     ; 它曾经被摘下来一整轮，原因是「单块全对、两块全错」，而错因最后落在 feed-forward
@@ -18612,6 +18615,212 @@ run_onlysign3_test:
     ret
 
 ; ======================================================================
+; Lycoris 的签名上 Yunooka 盘（design/LYCORIS.txt 第八格）
+; ======================================================================
+;
+; 索引、两版测试库与样例记录的 .sig 都是与第三环同一种 YUNOSG2 容器。
+; 被签对象最长 1155 字节（v1），所以 sig_cat 从 512 扩到 2048。
+; 路径在 docs/sub（与 slurp 的 lycoris/ 映射同一个位置）。
+;
+; 判据分四层：四份对象各自验签通过（ok=4）；index 的摘要翻一位在摘要
+; 这一步被挡下（digest=2）；v1 的对象配 v2 的容器在摘要这一步被挡下
+; （cross=2）；v2 的签名翻一位在验签这一步被挡下（sigbad=3）。只验
+; 好签名的话，一个永远返回成功的实现也能过。
+
+run_lycoris_sig_test:
+    lea rdi, [sig_pk]
+    lea rsi, [onlysign_pubkey]
+    mov ecx, 8
+    cld
+    rep movsd
+
+    mov rsi, line_ly_sig_begin
+    call puts64
+
+    ; 一、index.txt + index.sig；摘要翻一位必须返回 2。
+    lea rdi, [fs_ly_index]
+    call .load_obj
+    jc .miss
+    lea rdi, [fs_ly_index_sig]
+    call .load_sig
+    jc .fail_2
+    call onlysign_verify
+    test rax, rax
+    jnz .fail_3
+    ; pt_verify 拿 sig_cat 当过草稿；摘要翻位前把对象读回来，
+    ; 让「返回 2」由翻位本身引起，而非由被改写的对象引起。
+    lea rdi, [fs_ly_index]
+    call .load_obj
+    jc .fail_4
+    xor byte [auth_buf + 12], 1
+    call onlysign_verify
+    cmp rax, 2
+    jne .fail_4
+    xor byte [auth_buf + 12], 1
+
+    ; 二、v1 + v1.sig
+    lea rdi, [fs_ly_v1]
+    call .load_obj
+    jc .fail_5
+    lea rdi, [fs_ly_v1_sig]
+    call .load_sig
+    jc .fail_6
+    call onlysign_verify
+    test rax, rax
+    jnz .fail_7
+
+    ; 三、v2 + v2.sig；再翻签名一位，必须返回 3。
+    lea rdi, [fs_ly_v2]
+    call .load_obj
+    jc .fail_8
+    lea rdi, [fs_ly_v2_sig]
+    call .load_sig
+    jc .fail_9
+    call onlysign_verify
+    test rax, rax
+    jnz .fail_10
+    ; 同上：验签会改写 sig_cat，翻签名前把 v2 的对象再读回来。
+    lea rdi, [fs_ly_v2]
+    call .load_obj
+    jc .fail_11
+    xor byte [auth_buf + 44], 1
+    call onlysign_verify
+    cmp rax, 3
+    jne .fail_11
+    xor byte [auth_buf + 44], 1
+
+    ; 四、v1 的对象配 v2 的容器：摘要不符，返回 2。
+    lea rdi, [fs_ly_v1]
+    call .load_obj
+    jc .fail_12
+    lea rdi, [fs_ly_v2_sig]
+    call .load_sig
+    jc .fail_13
+    call onlysign_verify
+    cmp rax, 2
+    jne .fail_14
+
+    ; 五、record-20261229.txt + record-20261229.sig
+    lea rdi, [fs_ly_record]
+    call .load_obj
+    jc .fail_15
+    lea rdi, [fs_ly_rec_sig]
+    call .load_sig
+    jc .fail_16
+    call onlysign_verify
+    test rax, rax
+    jnz .fail_17
+
+    mov rsi, line_ly_sig_ok
+    call puts64
+    mov rsi, line_ly_sig_end
+    call puts64
+    ret
+.miss:
+    mov rsi, line_ly_sig_missing
+    call puts64
+    mov rsi, line_ly_sig_end
+    call puts64
+    ret
+.fail_2:
+    mov eax, 2
+    jmp .fail
+.fail_3:
+    mov eax, 3
+    jmp .fail
+.fail_4:
+    mov eax, 4
+    jmp .fail
+.fail_5:
+    mov eax, 5
+    jmp .fail
+.fail_6:
+    mov eax, 6
+    jmp .fail
+.fail_7:
+    mov eax, 7
+    jmp .fail
+.fail_8:
+    mov eax, 8
+    jmp .fail
+.fail_9:
+    mov eax, 9
+    jmp .fail
+.fail_10:
+    mov eax, 10
+    jmp .fail
+.fail_11:
+    mov eax, 11
+    jmp .fail
+.fail_12:
+    mov eax, 12
+    jmp .fail
+.fail_13:
+    mov eax, 13
+    jmp .fail
+.fail_14:
+    mov eax, 14
+    jmp .fail
+.fail_15:
+    mov eax, 15
+    jmp .fail
+.fail_16:
+    mov eax, 16
+    jmp .fail
+.fail_17:
+    mov eax, 17
+    jmp .fail
+.fail:
+    push rax
+    mov rsi, line_ly_sig_fail
+    call puts64
+    pop rax
+    call put_num64
+    call put_nl64
+    mov rsi, line_ly_sig_end
+    call puts64
+    ret
+
+; 读一份被签对象：长度 1..2048 才收，进 sig_cat，auth_objlen 记长度。
+.load_obj:
+    call fs_open_path
+    test rax, rax
+    jz .obj_bad
+    mov rcx, rbx
+    test rcx, rcx
+    jz .obj_bad
+    cmp rcx, 2048
+    ja .obj_bad
+    mov [auth_objlen], rcx
+    mov rsi, [last_addr]
+    lea rdi, [sig_cat]
+    cld
+    rep movsb
+    clc
+    ret
+.obj_bad:
+    stc
+    ret
+
+; 读一份容器：必须正好 108 字节，进 auth_buf。
+.load_sig:
+    call fs_open_path
+    test rax, rax
+    jz .sig_bad
+    cmp rbx, 108
+    jne .sig_bad
+    mov rsi, [last_addr]
+    lea rdi, [auth_buf]
+    mov rcx, 108
+    cld
+    rep movsb
+    clc
+    ret
+.sig_bad:
+    stc
+    ret
+
+; ======================================================================
 ; SHA-512 的判据
 ; ======================================================================
 ;
@@ -27519,6 +27728,17 @@ sign_magic: db "YUNOSIG", 0
 fs_sign_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0069, 0x0067, 0x006E, 0x002E, 0x0062, 0x0069, 0x006E, 0
 fs_auth_path: dw 0x03B1, 0x003A, 0x002F, 0x0061, 0x0075, 0x0074, 0x0068, 0x002E, 0x0062, 0x0069, 0x006E, 0
 
+; Lycoris 的四份对象与四份容器都在 docs/sub（LYCORIS.txt 第八格）。
+; 固件读的是绝对路径，不走 slurp 的 lycoris/ 映射。
+fs_ly_index: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x0069, 0x006E, 0x0064, 0x0065, 0x0078, 0x002E, 0x0074, 0x0078, 0x0074, 0
+fs_ly_index_sig: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x0069, 0x006E, 0x0064, 0x0065, 0x0078, 0x002E, 0x0073, 0x0069, 0x0067, 0
+fs_ly_v1: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x006C, 0x0069, 0x0062, 0x0072, 0x0061, 0x0072, 0x0079, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002E, 0x0074, 0x0078, 0x0074, 0
+fs_ly_v1_sig: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x006C, 0x0069, 0x0062, 0x0072, 0x0061, 0x0072, 0x0079, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002E, 0x0073, 0x0069, 0x0067, 0
+fs_ly_v2: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x006C, 0x0069, 0x0062, 0x0072, 0x0061, 0x0072, 0x0079, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002D, 0x0076, 0x0032, 0x002E, 0x0074, 0x0078, 0x0074, 0
+fs_ly_v2_sig: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x006C, 0x0069, 0x0062, 0x0072, 0x0061, 0x0072, 0x0079, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002D, 0x0076, 0x0032, 0x002E, 0x0073, 0x0069, 0x0067, 0
+fs_ly_record: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x0072, 0x0065, 0x0063, 0x006F, 0x0072, 0x0064, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002E, 0x0074, 0x0078, 0x0074, 0
+fs_ly_rec_sig: dw 0x03B1, 0x003A, 0x002F, 0x0064, 0x006F, 0x0063, 0x0073, 0x002F, 0x0073, 0x0075, 0x0062, 0x002F, 0x0072, 0x0065, 0x0063, 0x006F, 0x0072, 0x0064, 0x002D, 0x0032, 0x0030, 0x0032, 0x0036, 0x0031, 0x0032, 0x0032, 0x0039, 0x002E, 0x0073, 0x0069, 0x0067, 0
+
 ; 第三环的公钥。它内嵌在这里而不是放盘上 —— 放上去的话，改盘的人可以把公钥与签名
 ; 一起换掉，这一环就退化成第二环。
 ;
@@ -27558,6 +27778,11 @@ line_onlysign3_bad: db "Yunooka: event=onlysign3 bad where=", 0
 line_onlysign3_noauth: db "Yunooka: event=onlysign3 noauth", 13, 10, 0
 line_onlysign3_badsig: db "Yunooka: event=onlysign3 badsig", 13, 10, 0
 line_onlysign3_nolist: db "Yunooka: event=onlysign3 nolist", 13, 10, 0
+line_ly_sig_begin: db "Yunooka: lycoris sig begin", 13, 10, 0
+line_ly_sig_ok: db "Yunooka: lycoris sig ok=4 digest=2 cross=2 sigbad=3", 13, 10, 0
+line_ly_sig_fail: db "Yunooka: lycoris sig fail ", 0
+line_ly_sig_missing: db "Yunooka: lycoris sig missing", 13, 10, 0
+line_ly_sig_end: db "Yunooka: lycoris sig end", 13, 10, 0
 line_fp_val: db "Yunooka: fp val=", 0
 line_fp_ok: db "Yunooka: event=fp ok vectors=6", 13, 10, 0
 line_fp2_add: db "Yunooka: fp2 op=add val=", 0
@@ -27870,7 +28095,9 @@ k_l:
 k_n: times 16 dd 0
 k_rem: times 9 dd 0
 k_bit: dq 0
-sig_cat: times 512 db 0
+; 验签对象：第三环的 sign.bin 用 512 就够，而 Lycoris 的 v1 有 1155 字节、
+; v2 有 1071 字节；2048 让两者走同一个 onlysign_verify。
+sig_cat: times 2048 db 0
 sig_pk: times 32 db 0
 sig_sig: times 64 db 0
 sig_msg: times 512 db 0
