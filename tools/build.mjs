@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { sign as edSign, hex as edHex } from "./ed25519.mjs";
 import { 解析 as 解析字形, 打包 as 打包字形 } from "./hexfont.mjs";
 import { 解析行 as 解析字形行, 反推 as 反推描述, 反推轮廓 as 反推轮廓描述 } from "./trace.mjs";
-// 裸机基础库：g++ 编、objcopy 提、重定位补，产出一段可以复制到 0x100000 直接 call 的字节。
+// 裸机基础库：Clang 编、objcopy 提、重定位补，产出一段可以复制到 0x100000 直接 call 的字节。
 // 它在这里被调用而不是单独跑，是因为盘上的那一份必须与这一次 build 的代码同源 ——
 // 两份各自维护的话，「盘上跑的是哪一版」就成了一个只能靠 mtime 猜的问题。
 import { build as 建基础库 } from "./baselib.mjs";
@@ -3049,7 +3049,8 @@ const 数据区清单 = [
   { 名: "repl.txt", 内容: 求值输入, 扇区: 1 },
   { 名: "math.txt", 内容: 数学输入, 扇区: 1 },
   { 名: "prog.hmtn", 内容: 程序字节 },
-  // 裸机基础库：两扇区、五百六十字节，内容是 g++ 产的目标文件里的 .text（重定位已补）。
+  // 裸机基础库：内容是 Clang 产的目标文件里的 .text（重定位已补）；字节数与扇区数
+  // 由 tools/baselib.mjs 从这一次的产物报出，不在这里写死。
   // 它在盘上是一个普通文件，stage2 用 fs_lookup 找它、fs_load 读它，然后复制到
   // 0x100000 —— 那个地址记在 tools/baselib.mjs 的 TEXT_BASE 里，两边必须是同一个数。
   { 名: "baselib.bin", 内容: 基础库像 },

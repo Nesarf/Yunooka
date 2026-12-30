@@ -1764,8 +1764,8 @@ console.log("UTF-8 宿主口 " + (utf8成 ? "通过：读解出 2 个码元，�
 
 // 裸机基础库：C 写的代码真的在这个核上被调到。
 //
-// 这一条与上面那些不同的地方：它的实现不在这个仓库的汇编里，而在 base/baselib_bare.cpp
-// 里，由 g++ 编成 PE/COFF、由 tools/baselib.mjs 提段补重定位、由 build 装进盘、由
+// 这一条与上面那些不同的地方：它的实现不在这个仓库的汇编里，而在 base/baselib_bare.c
+// 里，由 Clang 编成 PE/COFF、由 tools/baselib.mjs 提段补重定位、由 build 装进盘、由
 // stage2 复制到 0x100000 再 call。所以它一次压住四件事：
 //   一、段与重定位：三条 REL32 补错一个字节，读到的就是别的内存
 //   二、.bss 清零：不清的话 g_used 带着垃圾，分配会越界

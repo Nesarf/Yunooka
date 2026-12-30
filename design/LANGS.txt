@@ -12,40 +12,40 @@
   一句话：hmyr 的重量在 JavaScript 里，Yunooka 的重量在汇编里，Hiren 没有
   重量 —— 它只有规格。
 
-量出来的账（2026-11-17 量，2026-12-29 复核更新）
+量出来的账（2026-11-17 量，2026-12-31 复核更新）
 --------------------------------------------------------------------
 
-  这一版按 2026-12-29 的实测刷新：NASM 4 件 28,590 行、JS 13 件 9,060 行、
-  design/*.txt 29 件 11,121 行。判据（tools/langs.mjs）给一成容差；这次刷新是
-  因为 stage2 涨过了一成，不改表的话判据会红，而「不刷」与「忘了刷」在盘上长得
-  一样 —— 现在两者都有据可查。
+  这一版按 2026-12-31 的实测刷新：NASM 4 件 29,100 行、JS 13 件 9,236 行、
+  design/*.txt 29 件 11,400 行。判据（tools/langs.mjs）给一成容差；数字没超容差
+  也可能已经旧了，所以这一次顺手复核到当下，而不是等它红了才动。
 
   口径：除 .git 与 build/ 之外全数，行数是文件全文按换行切开的段数。把口径写
   出来是因为上一版栽在这里 —— 它用 Get-Content 与 Measure-Object 数的，与这一
   份在同样的文件上给出不同的数，而 design/*.txt 那一项因此少了将近三成。
 
-    NASM（.asm/.inc）   4 个文件   28,590 行
-      boot/stage2.asm     1         28,238     保护模式里的一切
+    NASM（.asm/.inc）   4 个文件   29,100 行
+      boot/stage2.asm     1         28,748     保护模式里的一切
       boot/loader.asm     1            213     二阶段装载
       boot/boot.asm       1            132     512 字节的那一扇门
       boot/pubkey.inc     1              7     公钥常量
 
-    JS（.mjs）         13 个文件    9,060 行
+    JS（.mjs）         13 个文件    9,236 行
       tools/run.mjs       1                     判据引擎（177 条）
       tools/build.mjs     1                     种子生成器
       其余 11 个                                 audit、scan-local、trace、langs、
                                                 ed25519、hexfont、genconst、baselib
                                                 （最后一个不是判据，是组装器）
 
-    design/*.txt       29 个文件   11,121 行    另有 LAYERS.txt 十九万字节、
+    design/*.txt       29 个文件   11,400 行    另有 LAYERS.txt 十九万字节、
                                                STATUS.txt 十三万字节、
                                                PLAN.json 三十一万字节
 
-    中重量级（.c/.cpp/.cc/.cxx/.h/.hpp/.rs/.java/.cs）   1 个文件    163 行
-      base/baselib_bare.cpp  1    163          分配、UTF-16 串、read_file、exit
+    中重量级（.c/.cpp/.cc/.cxx/.h/.hpp/.rs/.java/.cs）   1 个文件    159 行
+      base/baselib_bare.c  1    159          分配、UTF-16 串、read_file、exit
       这一格 2026-12-06 之前是 0。2026-12-28 四样齐了：后两样走一张固定地址的
       宿主函数表（0x120000），由 stage2 的 base_host_init 写进两个指针：
       read_file 经 fs_open_path（里面的 fs_lookup / fs_load），exit 打印码后停机。
+      2026-12-31 用户点下由 C++ 换成 C，编译器换 Clang（见文末补记）。
       登记在下面「中重量级的分工表」那一节。
 
   这份账的形状与 hmyr 正相反：那边的核心语义压在 JS 里，这边的核心压汇编里；
@@ -94,7 +94,7 @@
   的账。这一条写在这里，是因为一个「全仓扫描」最容易被这种嵌进来的仓库骗到。
 
     路径                    层      它替什么                    判据在哪
-    base/baselib_bare.cpp   底座    分配、UTF-16 串、read_file、exit（四样齐）  tools/run.mjs 的「基础库」「基础读」「基础缺」「基础退」四条
+    base/baselib_bare.c     底座    分配、UTF-16 串、read_file、exit（四样齐）  tools/run.mjs 的「基础库」「基础读」「基础缺」「基础退」四条
 
   第一格是 2026-12-06 来的。它之前那张表里只有一个全角空格占位 —— 占位不以四个
   空格加路径开头，所以解析器不会把它当成一格。空表也判：两向对账在「空表 + 零
@@ -136,8 +136,8 @@
   三、中重量级 —— 第一块砖已放，第一道接口口子也开了
 
     2026-12-06 之前这个工程里没有一行 C、C++、Rust、Java 或 C#；现在 base/ 下
-    有一份 C++ 基础库。2026-11-17 用户点下了这一格的第一件东西：一个给 HMYR
-    自建用的基础库，用 C++ 写。
+    有一份 C 基础库（2026-11-17 用户点下，最初用 C++ 写；2026-12-31 换成 C，
+    编译器用 Clang）。2026-11-17 点的第一件东西是：一个给 HMYR 自建用的基础库。
 
     它的位置在 design/LAYERS.txt 与 design/NAMES.txt 那两份清单里 —— PLAN 的
     system-software 那一条列了六件（Ichiwatashi、Nanodesu、Torikago、
@@ -147,19 +147,19 @@
 
     于是出现一个环：基础库要 HMYR，而 HMYR 要自建就先要那个库。
 
-    C++ 基础库就是解这个环的那一步：先有一份原生的、在 stage2 上跑得起来的
-    参考实现，让 HMYR 编译器有地方跑；然后 HMYR 自建；最后基础库自己再被
-    HMYR 重写一遍，两版对同一批判据。这与 HMYR 仓库 hmkoudi（对照实现）那个
-    角色是同一种形状 —— 对照实现不参与跑程序，它的存在只为「两台机器同一个
-    答案」这一句。
+    C 基础库（2026-12-31 起；先前是 C++）就是解这个环的那一步：先有一份原生的、
+    在 stage2 上跑得起来的参考实现，让 HMYR 编译器有地方跑；然后 HMYR 自建；最后
+    基础库自己再被 HMYR 重写一遍，两版对同一批判据。这与 HMYR 仓库 hmkoudi
+    （对照实现）那个角色是同一种形状 —— 对照实现不参与跑程序，它的存在只为
+    「两台机器同一个答案」这一句。
 
     而形状已经在 hmyr 那一侧定好并验过了（2026-11-17）：design/BASELIB.txt
     说基础库是「字节码机器的宿主」—— 给四样（分配、UTF-16 串、文件读写、
-    退出），不实现 JS 语义。第一块砖也已经在那里：baselib.h 与 baselib.cpp
-    共一百零四行，判据五项全过，而且做过一次真的互相调 —— 把它的读文件装进
-    vm/hmyr.c 的平台口，C 与 C++ 链在一起，探针跑出答案。所以这一侧不用再定
-    形状，照接即可；这一侧要写的是「那四样在裸机上、在 stage2 旁边怎么落地」，
-    那才是这里独有的问题。
+    退出），不实现 JS 语义。第一块砖也已经在那里：baselib.h 与两份 .c
+    （baselib.c、baselib-platform.c；C 后共一百四十六行），判据五项全过，而且
+    做过一次真的互相调 —— 把它的读文件装进 vm/hmyr.c 的平台口，基础库与 vm
+    链在一起，探针跑出答案。所以这一侧不用再定形状，照接即可；这一侧要写的
+    是「那四样在裸机上、在 stage2 旁边怎么落地」，那才是这里独有的问题。
 
     2026-12-28：裸机这一侧四样齐了。stage2 在 0x120000 放了一张两格的宿主表
     （base_host_init 写入 base_host_read_file 与 base_host_exit），C 侧按
@@ -185,8 +185,9 @@
   所以这一段的门槛不是「能不能」，是「先拆接口，再换语言」，而拆接口的
   工作比换语言本身大。
 
-  而第二节第三格那个 C++ 基础库不走这条门。它不是把 stage2 换掉，是在 stage2
-  旁边长一层库：用 C++ 写、与 stage2 的偏移与约定相接、先把「分配器、字符串、
+  而第二节第三格那个 C 基础库（2026-12-31 起；先前 C++）不走这条门。它不是把
+  stage2 换掉，是在 stage2 旁边长一层库：用 C 写、与 stage2 的偏移与约定相接、
+  先把「分配器、字符串、
   文件读写」这三样给出去，让 HMYR 编译器在上面跑得起来。这一步不需要拆开
   stage2，只需要在它边上开一个口 —— 而那正是在 stage2 里加一个 builtin 的
   规模，不是重写它的规模。
@@ -250,8 +251,8 @@ Hiren 的位置：规格层，不实现
       的实现、只输出不断言的探针）。它比前端便宜，而且它把「同一份契约两台
       机器」这件事在最小的一组上验通了；前端那一格没有被这一步提前。
     ・Yunooka：三层已经就位；空的那一格的第一件东西是给 HMYR 自建用的
-      C++ 基础库。它不重写 stage2，只在 stage2 旁边长一层库；stage2 自己的
-      迁移仍然要等拆出接口，那件事没有被这一步提前。
+      C 基础库（2026-12-31 起；先前 C++）。它不重写 stage2，只在 stage2 旁边
+      长一层库；stage2 自己的迁移仍然要等拆出接口，那件事没有被这一步提前。
     ・Hiren：没有缺口，只有边界要写下来。而它现在有一份自己的记录，因为它
       有了第一个能跑的程序（hello.hmoca，十五行）—— 规格层的样例用被规定的
       那门语言写，这条判断记在 D:\Hiou Rengo\design\LANGS.txt。
@@ -295,3 +296,40 @@ Hiren 的位置：规格层，不实现
   编码」，而档案里有一项是「标识符允许的字符范围，由文字推出」。它不是这一侧的
   判据，而是这一侧要提供的东西之一：那套档案。写在这里，是因为它属于「Yunooka
   给 HMYR 什么」这个问题的答案，而这一份正是回答那个问题的。
+
+2026-12-31 补记：基础库从 C++ 换成 C，编译器换 Clang
+--------------------------------------------------------------------
+
+  用户的指示是「要换C的话，使用clang等，尽量不要使用gcc」；本机原先没有独立的
+  Clang（只有 Android NDK 自带的 19.0.1），所以又按「拉一个最新的」装了独立
+  LLVM（winget 的 LLVM.LLVM 23.1.7；GitHub 上更新的 23.1.8 尚无 Windows x64
+  产物，23.1.7 是当前最新可用的 Windows x64 版）。
+
+  这一侧改了：
+
+    ・base/baselib_bare.cpp → base/baselib_bare.c（159 行；不再是 C++）。四样接口
+      不变，宿主表与 Windows x64 约定不变，产物零外部符号。
+    ・tools/baselib.mjs：编译器只找 Clang（YNOK_CC → PATH 上的 clang →
+      ProgramFiles/LLVM），找不到就报错，不回退 g++/gcc；target 取
+      x86_64-w64-windows-gnu。Clang 的 COFF 重定位把目标写成符号名（g_used、
+      g_arena、baselib_utf8_to_utf16），而且有 .text 内部的调用 —— 旧补丁只认
+      .bss 段名，所以改成「旧值 +（目标段基址 − TEXT_BASE）+ 段内符号值 −
+      (偏移 + 4)」，同一公式对 clang 与旧 g++ 产物都成立（旧产物是 .bss 段名的
+      9 条）。终版用 -Oz：.text 655 字节（0x28f，2 扇区，与旧 C++ 版同大小），
+      补 8 条重定位（g_used 2、g_arena 1、decode_one 2、baselib_alloc 2、
+      baselib_utf8_to_utf16 1）。先前的 -O2 是 1458 字节（0x5b2）/ 3 扇区 /
+      13 条，放不进 .text 与 .bss 之间原来 1 KB 的缝；三次布局试错的经过与
+      最后的结果记在 design/STATUS.txt 的同日补记。
+    ・objcopy / objdump 没有换：它们本来就是 binutils 的工具（不是 gcc 编译器）；
+      独立 LLVM 的 llvm-objcopy 对 COFF 的 -O binary 报
+      relocation target not found（实测），所以这一层仍用 objcopy / objdump。
+    ・HMYR 那一侧同日同步：baselib/baselib.c、baselib/baselib-platform.c、
+      test/baselib.test.mjs（clang -std=c11；五项全过）；本仓库与 hmyr 的
+      design/LANGS.txt 数字与分工表都随盘上复核（本仓库 C 30 个文件 11,566 行，
+      中重量级 1 个文件 159 行；HMYR 侧的 C 总量含其 baselib 两份）。
+
+  判据：本仓库 tools/langs.mjs、tools/audit.mjs 与 tools/run.mjs 照旧是账与
+  行为两级；本次换语言后的结果记在 design/STATUS.txt 的同日补记。
+
+  边界：换的只是基础库这一线的语言与编译器；YNOK 的 stage2、VM 与其它汇编没动；
+  HMYR 里其它原本调用 gcc 的工具（如 check-all 里共用 C 机器的编译）也没有动。

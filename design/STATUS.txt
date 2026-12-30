@@ -1905,3 +1905,56 @@ KID 的两块砖，以及它们带出的三个洞
   这类错从此死在 build 时，而不是机器上「后面的函数全部找不到」。
 
   判据 161 条（加了两条），四道全绿。
+
+2026-12-31 基础库换成 C，编译器换成 Clang
+--------------------------------------------------------------------
+
+  用户这一天的指示是「要换C的话，使用clang等，尽量不要使用gcc」，并且在本机没有
+  独立 Clang 时补了一句「如果没有独立clang及其工具集的话就拉一个最新的」。本机原先
+  只有 Android NDK 自带的 clang（19.0.1，不算独立工具链），于是用 winget 装了独立的
+  LLVM 23.1.7（GitHub 上更新的 23.1.8 尚无 Windows x64 产物，23.1.7 是当下最新可用的
+  Windows x64 版）；同时把 ProgramFiles/LLVM/bin 加进了用户 PATH。查找顺序写在两边
+  脚本里：环境变量（YNOK_CC / HMYR_CC）→ PATH 上的 clang → ProgramFiles/LLVM；
+  找不到时组装器报错、判据跳过，都不回退 g++/gcc。target 取 x86_64-w64-windows-gnu：
+  与 stage2 的 Windows x64 约定同侧，链接时用的是那套 C 运行库与头，不调用 gcc/g++
+  驱动。
+
+  改了这些：
+    ・base/baselib_bare.cpp → base/baselib_bare.c（159 行；四样接口、宿主表 0x120000
+      与 Windows x64 约定不变）；
+    ・tools/baselib.mjs：编译器只找 Clang（不回退 g++/gcc）；Clang 的 COFF 重定位
+      目标从 g++ 的 .bss 段名变成符号名（g_used、g_arena，以及 .text 内部的
+      decode_one、baselib_alloc、baselib_utf8_to_utf16），补丁改成按「旧值 +（目标
+      段基址 − TEXT_BASE）+ 段内符号值 − (偏移 + 4)」算；-Oz 后补 8 条；
+    ・tools/build.mjs、tools/run.mjs 的注释改为 Clang；boot/stage2.asm 只改了一行
+      注释（.bss 清零的字节数回到 65552）；
+    ・design/LANGS.txt：中重量级 1 个文件 159 行，分工表路径 base/baselib_bare.c；
+      JS 与 design 的数字按盘上复核。
+
+  -Oz 之前的三次失败，都是地址布局而非算法：
+    一、-O2 的 .text 1458 字节（0x5b2）越过 .text 与 .bss 之间原来 1 KB 的缝，.bss 的
+      g_arena 压在 read_file 的代码上；stage2 清完 .bss 后跑到 base read 在 0x100410 炸
+      #UD（串口打出了 base 3 个码元之后）。
+    二、把 .bss 挪到 0x101000：base 四行都过，但写盘后的 guard 判据在 0x1F2E6 炸 #PF
+      （0x110410..0x111010 那段 stage2 运行时用着；旧布局的 .bss 到 0x110410 为止）。
+    三、把 .text 挪到 0x0F0000（.bss 回 0x100400）：base 调 utf8 时在 0xF0049 炸 #PF。
+    最后用 -Oz：.text 655 字节（0x28f，2 扇区，和旧 C++ 版同大小），TEXT_BASE 与
+    BSS_BASE 回到 0x100000 / 0x100400，arena 回到 64 KB；编译参数与产物都记在
+    build/baselib.json。
+
+  另一次与 C 无关的坑：node tools/build.mjs 没有带 --hiren
+  （HIREN 的 build/myon_vm.hmtn）时，盘上少挂 HIREN 包与它带来的文件；第二趟
+  （重启后验持久化的那一趟）在写盘判据里也炸在 0x1F2E6，症状像「换语言弄坏了落盘」。
+  按构建说明补上 --hiren 并重建后，两趟都过。不带 --hiren 的 build 也会成功，而它
+  红的地方离肇因很远，所以记在这里。
+
+  结果（2026-12-31 实测）：
+    ・node tools/baselib.mjs：655 字节（2 扇区），8 条重定位，入口 baselib_alloc
+      0x100000、baselib_utf8_to_utf16 0x10003b、baselib_read_file 0x1001de、
+      baselib_exit 0x10027a；编译器 clang version 23.1.7；-Oz。
+    ・node tools/run.mjs（--seed 与 --hiren 重建盘）exit 0：第一趟与第二趟全部判据过；
+      base 四行是 base 3 0061 0062 0063、base read 24 ... 0059 0075 006E、base miss、
+      base exit 7。
+    ・node tools/langs.mjs（13 项）与 node tools/audit.mjs：全过。
+    ・HMYR 一侧同日换 C：baselib/baselib.c（69 行）、baselib-platform.c（38 行）、
+      test/baselib.test.mjs（clang -std=c11；五项全过）；check-langs 28 项全过。
