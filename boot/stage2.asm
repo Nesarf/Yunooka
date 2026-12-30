@@ -29,15 +29,17 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 339
+stage2_sectors equ 340
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
 ; 索引表能装几条。它要 >= 根目录里的名字数 —— 而那个数随盘上的文件增长，
 ; 所以这一处与 index_buf 的大小、以及 build 那条核对是一组。
-; 少一个的症状是「甲盘条目数与索引不一致」：层三列得出二十条，而索引在十六条那里
+; 少一个的症状是「甲盘条目数与索引不一致」：层三列得出三十一条，而索引在三十条那里
 ; 截断了 —— 那个诊断是对的，因为截断是这一层自己做的决定。
-index_cap      equ 30
+; 静态 28 条（weather.txt 进来之后）加运行时 new.txt、guard.txt、guard2.txt 三条 = 31，
+; 留一条余量给以后再加一份盘上文件。
+index_cap      equ 32
 
 ; 等键的两条时间轴，单位是 TSC 计数而不是毫秒 —— 换算成毫秒要宿主的核频，而这一层
 ; 不知道那个数。实测是：四圈循环走一个计数（rdtsc 跟核频，不跟某个固定晶振），
@@ -15735,6 +15737,19 @@ run_myon_hiren_test:
     mov rsi, line_hiren_probe_tail
     call puts64
 
+    ; 离线天气：盘根挂了 weather.txt（HIREN 仓库根的样例 v1）。走固定 8 点、
+    ; 2026-12-28 的 MY_Line（天气参数空串），NL_离线天气 按日期读盘，
+    ; 天气行应当带出「晴，12°C 来源=离线样例 时间=12-28」。
+    mov qword [rl_pos], 0
+    mov qword [rl_want], 255
+    mov qword [sh_line_ptr], hiren_probe
+    call slice_copy
+    mov rsi, line_hiren_weather_head
+    call puts64
+    call .ask
+    mov rsi, line_hiren_weather_tail
+    call puts64
+
     mov qword [rl_pos], 0
     mov qword [rl_want], 255
     mov qword [sh_line_ptr], hiren_probe_list
@@ -17312,10 +17327,9 @@ fs_write_file:
     ;
     ; 一条条目的长度是 11 + 名字长 * 2：长度两字节、类型一字节、扇区四字节、字节数四字节。
     ; 所以判据是「起点加这一条的长度不超过边界」，而不是「起点不超过边界」。
-    movzx eax, word [r12]           ; 输入名字的长度
-    lea rdx, [r9 + 11 + rax * 2]
-    cmp rdx, r11
-    ja .fail
+    ; 长度要先数出来再比。以前这里拿 [r12]（名字的第一个码元）当长度，「guard2.txt」
+    ; 的 g 被当成 103 个码元、按 217 字节预留；根目录空着 281 字节时这条错账没露头，
+    ; weather.txt 多占 33 字节之后 guard2.txt 就被误挡成「setup failed」。
     mov r10, r9
     xor rcx, rcx
 .count_name:
@@ -17326,6 +17340,9 @@ fs_write_file:
     ja .fail
     jmp .count_name
 .named:
+    lea rdx, [r9 + 11 + rcx * 2]
+    cmp rdx, r11
+    ja .fail
     mov [r10], cx
     lea rdi, [r10 + 2]
     xor rdx, rdx
@@ -27538,6 +27555,8 @@ line_hiren_host_head: db "Yunooka: hiren host begin", 13, 10, 0
 line_hiren_host_tail: db "Yunooka: hiren host end", 13, 10, 0
 line_hiren_probe_head: db "Yunooka: hiren probe begin", 13, 10, 0
 line_hiren_probe_tail: db "Yunooka: hiren probe end", 13, 10, 0
+line_hiren_weather_head: db "Yunooka: hiren weather begin", 13, 10, 0
+line_hiren_weather_tail: db "Yunooka: hiren weather end", 13, 10, 0
 line_hiren_read_head: db "Yunooka: hiren read begin", 13, 10, 0
 line_hiren_read_tail: db "Yunooka: hiren read end", 13, 10, 0
 line_hiren_list_head: db "Yunooka: hiren list begin", 13, 10, 0
@@ -28359,7 +28378,7 @@ line_smart_fail: db "Yunooka: smart -> no answer", 13, 10, 0
 smart_buf: times 512 db 0
 ; IDENTIFY 回来的一整页：512 字节，型号、序列号与能力位都在里面。
 health_buf: times 512 db 0
-; KID 的索引表：16 条，每条 32 字节名字 + 4 字节扇区。
+; KID 的索引表：index_cap 条，每条 32 字节名字 + 4 字节扇区。
 index_buf: times (40 * index_cap) db 0
 index_n: dq 0
 name_hello: db "hello.txt", 0

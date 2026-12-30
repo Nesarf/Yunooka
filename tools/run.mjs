@@ -1646,6 +1646,7 @@ const 取hiren块 = (头, 尾) => {
 };
 const hiren宿主块 = 取hiren块("Yunooka: hiren host begin", "Yunooka: hiren host end");
 const hiren探针块 = 取hiren块("Yunooka: hiren probe begin", "Yunooka: hiren probe end");
+const hiren天气块 = 取hiren块("Yunooka: hiren weather begin", "Yunooka: hiren weather end");
 const hiren读块 = 取hiren块("Yunooka: hiren read begin", "Yunooka: hiren read end");
 const hiren列块 = 取hiren块("Yunooka: hiren list begin", "Yunooka: hiren list end");
 const hiren查块 = 取hiren块("Yunooka: hiren check begin", "Yunooka: hiren check end");
@@ -1681,6 +1682,7 @@ const hiren成 = !有hiren包 || (
   && hiren探针块.includes("人格 kohane/1")
   && hiren探针块.includes("命令 greet")
   && 可接受问候.some((g) => hiren探针块.includes(g))
+  && hiren天气块.includes("天气 晴，12°C 来源=离线样例 时间=12-28")
   && hiren读块.includes("意图 读文件")
   && hiren读块.includes("人格 kohane/1")
   && hiren读块.includes("命令 read")
@@ -1734,7 +1736,7 @@ const hiren成 = !有hiren包 || (
   && hirenLySig块.includes("lycoris sig ok=4 digest=2 cross=2 sigbad=3")
 );
 if (有hiren包) {
-  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，键盘行、Lycoris 入口、准入与四份签名、文件命令十段块"
+  console.log("HIREN 行协议 " + (hiren成 ? "通过：宿主行未识别，探针“你好”寒暄与真实时钟，离线天气包与来源，键盘行、Lycoris 入口、准入与四份签名、文件命令十段块"
     : "(不通过：宿主块 " + (hiren宿主块 ? JSON.stringify(hiren宿主块.slice(0, 80)) : "空")
       + "，探针块 " + (hiren探针块 ? JSON.stringify(hiren探针块.slice(0, 80)) : "空") + ")"));
 }

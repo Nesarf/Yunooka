@@ -3032,6 +3032,16 @@ const 莱科丽斯 = (() => {
     记录: 读("record-20261229.txt"), 记录签: 读("record-20261229.sig"),
   };
 })();
+// 离线天气数据包（样例 v1）：HIREN 仓库根的 weather.txt 跟着 HIREN 包一起上盘，
+// 挂根目录 weather.txt。YNOK 上固定 8 点、2026-12-28 的探针走 MY_Line（天气参数空串），
+// NL_离线天气 按日期读它，应答里出现「晴，12°C 来源=离线样例 时间=12-28」。
+// 缺这一份时 MY_Line 的天气降级成「天气暂时取不到」，盘上不挂 weather.txt。
+const 天气包 = (() => {
+  if (!海伦参) return null;
+  const 路径 = path.join(path.dirname(path.resolve(海伦参)), "..", "weather.txt");
+  if (!fs.existsSync(路径)) 失败("HIREN 包在，但找不到离线天气包：" + 路径);
+  return fs.readFileSync(路径);
+})();
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -3082,6 +3092,9 @@ const 数据区清单 = [
   // 两个假名的文件。放在字库之前 —— 它要被预读窗口盖住（字库不用），而字库之前的位置
   // 是唯一一个「推后别人、但不推后按块读的那一份」的地方。
   { 名: "kana.txt", 内容: 假名文本, 扇区: 1 },
+  // 离线天气数据包（样例 v1）。与 kana.txt 一样放在字库之前，保证在预读窗口里：
+  // 探针读它走 file_exists 与 read_text，两条路都从预读区取字节。
+  ...(天气包 ? [{ 名: "weather.txt", 内容: 天气包, 扇区: 1 }] : []),
   // Lycoris 的索引、两版测试库、样例记录与它们各自的 YUNOSG2 容器。它们挂在
   // docs/sub 下（根目录第一扇区只剩七字节，放不下一个 lycoris 目录条目）；固件在
   // slurp 里把 lycoris/ 路径映射到 docs/sub/，签名那一块也照这个位置读。
@@ -3192,6 +3205,9 @@ const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hm
   "baselib.bin",
   "eicar.txt", "clean.txt", "rules.txt", "plot.txt", "fake.txt",
   "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "edit.hmtn", "font.hmft"];
+// weather.txt 跟在 font.hmft 后面写条目：根目录第二扇区还有余量，
+// 按名字查它要的是「表里有这一条」，与数据区里它排在 kana.txt 之后互不冲突。
+if (天气包) 根序.push("weather.txt");
 let 根位 = 0;
 for (const 名 of 根序) {
   if (名 === "docs") {
@@ -3317,11 +3333,13 @@ console.log("盘映像    " + 盘大小MB + " MB（" + 盘字节数 / 512 + " �
 // 这一处与 index_buf 的大小、cmp r9 那一句同源（都从 index_cap 那一行来），
 // 所以只核一次就够。
 {
-  // 数根目录里的名字：变长、顺序摆、遇到名字长度为 0 就停。
-  let 名字数 = 0;
+  // 数根目录里的名字：变长、顺序摆、遇到名字长度为 0 就停。走完根目录自己的两页
+  // （以前只走到前 512 字节，于是跨过页边界的那几条没被数进来，weather.txt 与
+  // 后三条 core.bin / sign.bin / auth.bin 与五件都在第二页上）。
+   let 名字数 = 0;
   {
     let 位 = 0;
-    while (位 + 2 <= 512) {
+    while (位 + 2 <= 根目录.length) {
       const 名长 = 根目录.readUInt16LE(位);
       if (名长 === 0) break;
       名字数++;

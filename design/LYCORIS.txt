@@ -253,3 +253,19 @@ v2 的签名翻一位返回 3（sigbad=3）。run.mjs 的 lycoris sig 块要求
 「lycoris sig ok=4 digest=2 cross=2 sigbad=3」，整套 exit 0，audit 177 条全过。第二段
 339 扇区（上限 384，余 45），种子从第 348 个扇区起，预读区 128 扇区最后一份在第 1099 号。
 真实样本作者归属仍属于操作员那一层；lycoris 目标仍为 open。
+
+第九格（YNOK 侧）把 HIREN 的离线天气数据包挂上盘：盘根多 weather.txt（样例 v1，239 字节，
+12-28 到 12-31 四行「月-日|天气|来源」）。build.mjs 从 HIREN 仓库根读它，数据区排在 kana.txt
+之后、字库之前，根序表追加条目；stage2 的 run_myon_hiren_test 在探针「你好」之后加 hiren
+weather 块（固定 8 点、2026-12-28 的 MY_Line，天气参数空串），NL_离线天气 按日期读盘，得
+「天气 晴，12°C 来源=离线样例 时间=12-28」；run.mjs 的 hiren成 要求这一行。挂文件时撞出
+两处旧账并修掉：fs_write_file 的目录上界预检把输入名字的第一个码元（"g" 即 103）当成名字
+长度，guard2.txt 被误挡成 setup failed，改为数出名字长度后再比；索引表 index_cap 30→32
+（静态 28 个名字 + 运行时 new.txt / guard.txt / guard2.txt 三条 = 31），build 的容量检查
+改为走完根目录两页。新包 100 函数、47,310 字节；第二段 340 扇区（上限 384，余 44），
+种子从第 349 个扇区起，预读区最后一份在第 1100 号；整套 run exit 0、audit 18 项全过。
+
+作者归属（2026-12-31 补）：HIREN 的 lycoris/README.txt 第七节记下六道题面、要点、反标与
+主题词由 HIREN 侧小一孁こはね于 2026-12-29 按操作员（sensei）的准入测试要求起草，操作员定为
+测试库 v1；v2 由同一方把第一题性质从「拒」改为「意」，内容好不好交给用户。
+lycoris 目标仍为 open（等待操作员验收）。
