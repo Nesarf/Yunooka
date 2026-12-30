@@ -418,6 +418,13 @@ Lycoris（PLAN: lycoris，open）
   （readKbl 读 HIREN 的 v1 四拒两句、v2 三拒两句一意、坏句被拒）。仍未做：HIREN 的
   测试库/索引/记录签名上 Yunooka 盘；lycoris 目标仍为 open。
 
+  第六格（HIREN 侧）把输入侧行协议接上：lib/lycoris_line.hmoca 的 LY_行处理 让 LY_LineAt
+  分派库、索引、抽选、检定、记录、记录文、准入、旧记，其余文本仍回落自然语言应答；反应表
+  LY_反应表 抽进内核与 CLI 共用。HIREN 的 lycoris-check 48 项全过、acceptance 48 项与
+  11/11 通过。新包 99 函数、46,351 字节（旧包 67 函数、32,640），Yunooka 预读区 128/128
+  已满，build/ 里旧包未覆盖、YNOK 镜像未重装；重装前要先把 hiren.hmtn 改为按块读或腾出
+  约 27 扇区。仍未做：YNOK 镜像重装、HIREN 签名上 Yunooka 盘；lycoris 目标仍为 open。
+
   而用户把它概括成一句很准的话：用训练 LLM 的逻辑去做开放式测试。对应是真的 —— 抽选是从
   数据集采样、检定是判性质、求助是 human-in-the-loop、三态是可判定与不可判定、测试库可签名、
   记录带抽中什么是可复现。但它是反向的，而这一点比相似更要紧：不更新权重（它不训练那个
