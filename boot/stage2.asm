@@ -29,9 +29,18 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 375
+stage2_sectors equ 332
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
+
+; 帧深与值栈的槽数。六十四帧 × 三十六槽 = 2304 槽，运算区再留 304 格，两个数组各
+; 2608 格。它们不住在第二段里：放在 0x130000 与 0x140000，由 long_entry 启动时清一次。
+; 地址要避开 C 基础库（0x100000..0x110410）、宿主席（0x120000）与 HIREN 包（0x200000）——
+; 第一次放在 0x100000/0x110000，把基础库的镜像与 bss 踩掉了，基础退 于是红。
+; 二十帧编 paths.hmoca 撞 frames exhausted，三十二帧编 lex.hmoca 又撞，所以抬到 64。
+frame_depth    equ 64
+stack_slot_base equ frame_depth * 36     ; 2304
+stack_slots    equ stack_slot_base + 304 ; 2608
 
 ; 索引表能装几条。它要 >= 根目录里的名字数 —— 而那个数随盘上的文件增长，
 ; 所以这一处与 index_buf 的大小、以及 build 那条核对是一组。
@@ -748,6 +757,16 @@ long_entry:
     mov ss, ax
     mov rsp, 0x90000
 
+    ; 值栈的两个数组现在住在 0x130000 与 0x140000 —— 不在第二段里，也就没有随镜像
+    ; 带来的零。启动时清一次：不清的话第一次取槽就会读到上电残留的值。
+    mov rdi, stack_kinds
+    mov rcx, stack_slots
+    xor eax, eax
+    rep stosq
+    mov rdi, stack_vals
+    mov rcx, stack_slots
+    rep stosq
+
     mov rsi, line5
     call puts64
 
@@ -1233,7 +1252,7 @@ long_entry:
     call run_hmyr_seed_source_test
     ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），两块输出。
     call run_hmyr_seed_import_test
-    ; 第四格：真实 self 源码的一份（paths.hmoca，3,643 字节 → 4 块 1,697 字节）；
+    ; 第四格：真实 self 源码的一份（lex.hmoca，16,964 字节 → 20 块 9,916 字节）；
     ; 盘上没有 self 目录（没给 --hmyr-self）时跳过。全量 12 份在 30 MB 的堆墙下放不下，
     ; 那一格留在文档里，不在这里假装。
     call run_hmyr_seed_self_test
@@ -6199,7 +6218,7 @@ exec:
     mov rcx, [frame_sp]
     mov rdx, rcx
     inc rcx
-    cmp rcx, 32
+    cmp rcx, frame_depth
     jae .call_miss_frame            ; 帧用完了：宁可停下，也不要盖掉别人的帧
     mov [frame_sp], rcx
     mov rax, [frame_slotbase + rdx * 8]
@@ -6906,13 +6925,13 @@ run_hmyr_seed_import_test:
     pop rbx
     ret
 
-; 第四格：真实 self 源码的一份。盘上 /self/paths.hmoca 在时，argv_mode=3 给
-; pack / out3.hmyrb / /self/paths.hmoca；paths.hmoca 是十二份自举源里一份无 import
-; 的模块（3,643 字节、七函数），种子读它、编出 1,697 字节（4 个块），从盘上读回的
-; FNV-1a 应是 c4fc5016 —— 与桌面 JS 编译器对同一份源的读数相同。
+; 第四格：真实 self 源码的一份。盘上 /self/lex.hmoca 在时，argv_mode=3 给
+; pack / out3.hmyrb / /self/lex.hmoca；lex.hmoca 是十二份自举源之一（16,964 字节、
+; 三十一函数、无 import），种子读它、编出 9,916 字节（20 个块），从盘上读回的
+; FNV-1a 应是 708b3a09 —— 与桌面 JS 编译器对同一份源的读数相同。
 ; 为什么不是十二份一起：那要越过 30 MB 的堆墙，HMYR 自己的 C 机器也要 3.7 GB 与
 ; 四十亿步。这一格的边界写在这里，不藏。
-; 盘上没有 self/paths.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
+; 盘上没有 self/lex.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
 run_hmyr_seed_self_test:
     push rbx
     push r12
@@ -27237,10 +27256,10 @@ alloc64:
     push rcx
     mov rcx, rdx
     add rcx, rax
-    ; 三十兆字节的墙：堆从 0x400000 起，而内存到 0x2000000 为止。越过这面墙的话
-    ; 接下来写的是物理内存之外 —— 症状不是报错，是整个虚拟机停在那里，串口
-    ; 停在上一行。所以这里宁可停下来并把 heap_next 打出来，也不静默地写坏。
-    cmp rcx, 0x1E00000
+    ; 一百二十兆字节的墙：run.mjs 把机器抬到 128 MiB（顶在 0x8000000），堆从 0x400000
+    ; 起，这里留 8 MiB 余量。三十兆那面墙时 wide.hmoca 与 lex.hmoca 都撞上来 ——
+    ; 撞上的症状是整台机器停住，所以宁可在这里停下来并打出 heap_next，不静默地写坏。
+    cmp rcx, 0x7800000
     jae .heap_full
     mov [heap_next], rcx
     pop rcx
@@ -27434,21 +27453,21 @@ rp_b: dq 0
 ; 运算区，push_val 从那里往上走。分成两段是因为「取」读的是槽，而槽不能随运算栈的
 ; 高低漂移 —— 一压一弹之间，槽的位置必须不动。
 ;
-; 帧深三十二。二十帧时，种子编一份真实 self 源（paths.hmoca）走到 parser 递归就撞上
-; “frames exhausted”：二十层是「读一棵 → 读多从 → 编源码 → 编声明 → 编语句 → 编表达式」
-; 这条链叠起来不够用的结果。每帧仍是三十六格槽，三十二帧占 0..1151；运算区从 1152 起。
-; 槽与运算栈共用两个数组（各 1456 格），运算区仍留 304 格。
+; 帧深六十四、槽区 0..2303（见文件顶部的 frame_depth）。值与运算栈共用的两个数组
+; 搬到 0x130000 与 0x140000，不再占第二段的扇区 —— 三十二帧时编 lex.hmoca 撞上
+; frames exhausted（paths.hmoca 二十帧就够、三十二帧时 lex 不够），所以帧深加倍，
+; 数组也搬出数据段；运算区仍留 304 格。地址避开了基础库与 HIREN 包（见文件顶部）。
 align 8
-stack_base equ 1152
-stack_kinds: times 1456 dq 0
-stack_vals:  times 1456 dq 0
+stack_base equ stack_slot_base
+stack_kinds equ 0x130000
+stack_vals  equ 0x140000
 stack_top:   dq stack_base
 frame_sp:      dq 0
-frame_pc:      times 32 dq 0
-frame_instr:   times 32 dq 0
-frame_count:   times 32 dq 0
-frame_slotbase: times 32 dq 0
-frame_stackbase: times 32 dq stack_base
+frame_pc:      times frame_depth dq 0
+frame_instr:   times frame_depth dq 0
+frame_count:   times frame_depth dq 0
+frame_slotbase: times frame_depth dq 0
+frame_stackbase: times frame_depth dq stack_base
 instr_offsets: times 1536 dq 0
 test_arg: dq 1
 ata_buf: dq 0
@@ -27941,14 +27960,14 @@ argv_src: dw 10, 0x002F, 0x0073, 0x0072, 0x0063, 0x002E, 0x0068, 0x006D, 0x006F,
 argv_out2: dw 10, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
 argv_src2: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0065, 0x006E, 0x0074, 0x0072, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 argv_out3: dw 10, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
-argv_src3: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0070, 0x0061, 0x0074, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+argv_src3: dw 15, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x006C, 0x0065, 0x0078, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 ; argv_mode - 1 作下标：偶数项是输出路径，奇数项是源路径。
 argv_pairs: dq argv_out, argv_src, argv_out2, argv_src2, argv_out3, argv_src3, 0, 0
 ; 源编译那一趟写出的文件读回时用的全路径（α:/out.hmyrb，零码元收尾）。
 verify_out_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out2_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out3_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
-self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0070, 0x0061, 0x0074, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
+self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x006C, 0x0065, 0x0078, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
 hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
 hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
 pack_kind: dq 0
