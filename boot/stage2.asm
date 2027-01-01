@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 340
+stage2_sectors equ 352
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1227,6 +1227,8 @@ long_entry:
     call run_utf8_test
     ; 第十个：裸机基础库。C 写的代码在这个核上真的被调到 —— 装载与调用约定一起验。
     call run_base_test
+    ; HMYR 自举种子在 YNOK 上的第一格：跑它的 main（默认路径，编译内置程序）。
+    call run_hmyr_seed_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
     ; Myon 接 HIREN：一行输入 → 一整块应答（同一个包在 VM 里跑真实的 NL 字节码）。
@@ -2746,6 +2748,8 @@ exec:
     je .op_jf_keep
     cmp r14, 17                     ; 真跳留
     je .op_jt_keep
+    cmp r14, 24                     ; 负
+    je .op_neg
     ; 不认的指令：把号报出来。静默返回「空」会让一个陌生的操作码看起来像「算出了空值」，
     ; 而这两件事在串口上应该分得开。
     mov rsi, line_unknown_op
@@ -3228,6 +3232,210 @@ exec:
     call put_nl64
     xor eax, eax                    ; 空
     xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
+; HMYR 的 print：一个串按 UTF-8 打到串口，不换行（HIREN 的 write 要换行）。
+.op_print:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov rsi, rdx
+    call .emit_utf8
+    xor eax, eax
+    xor edx, edx
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 归一化先原样交回：仓库里的标识符本来就是 NFC 写法。完整表以后另做；
+; 边界记在 design/HMYR.txt。
+.op_nfc:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 自举种子默认路径的 argv：只有程序自己一项（len = 1），于是它编译内置的
+; fn main() -> Int { return 7 }，不读文件、不写文件。
+.op_argv:
+    cmp r14, 0
+    jne .builtin_unknown
+    mov rax, 24                     ; 8 + 16 * 1
+    call alloc64
+    mov rdx, rax
+    mov qword [rdx], 1
+    mov qword [rdx + 8], 2          ; 串
+    lea rcx, [argv_prog]
+    mov [rdx + 16], rcx
+    mov rax, 4                      ; 元组
+    call push_val
+    inc rbx
+    jmp .loop
+
+.op_is_letter:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    lea rsi, [hmyr_letter_ranges]
+    jmp .hmyr_range_check
+.op_is_mark:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    lea rsi, [hmyr_mark_ranges]
+.hmyr_range_check:
+    cmp rax, 2
+    jne .hmyr_range_false
+    movzx ecx, word [rdx]
+    test ecx, ecx
+    jz .hmyr_range_false
+    movzx ecx, word [rdx + 2]
+.hmyr_range_loop:
+    movzx eax, word [rsi]
+    cmp eax, 0xFFFF
+    je .hmyr_range_false
+    movzx edx, word [rsi + 2]
+    cmp ecx, eax
+    jb .hmyr_range_next
+    cmp ecx, edx
+    jbe .hmyr_range_true
+.hmyr_range_next:
+    add rsi, 4
+    jmp .hmyr_range_loop
+.hmyr_range_true:
+    mov rax, 3
+    mov rdx, 1
+    jmp .hmyr_range_push
+.hmyr_range_false:
+    mov rax, 3
+    xor edx, edx
+.hmyr_range_push:
+    call push_val
+    inc rbx
+    jmp .loop
+
+; pack_value：把一个值编成 .hmyrb 里的值字节，交回一个数字元组。
+; 数字 / 空 / 布尔 / 串四样先做；元组与记录先按空值编（默认路径用不到它们）。
+.op_pack:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    mov [pack_kind], rax
+    mov [pack_val], rdx
+    cmp rax, 1
+    je .pack_num
+    cmp rax, 0
+    je .pack_null
+    cmp rax, 3
+    je .pack_bool
+    cmp rax, 2
+    je .pack_str
+    mov qword [pack_kind], 0
+.pack_null:
+    mov rax, 24
+    call alloc64
+    mov r14, rax
+    mov qword [r14], 1
+    mov qword [r14 + 8], 1
+    mov qword [r14 + 16], 0
+    jmp .pack_push
+.pack_bool:
+    mov rax, 40
+    call alloc64
+    mov r14, rax
+    mov qword [r14], 2
+    mov qword [r14 + 8], 1
+    mov rdx, 0x4008000000000000    ; 3.0
+    mov [r14 + 16], rdx
+    mov rax, [pack_val]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov qword [r14 + 24], 1
+    mov [r14 + 32], rdx
+    jmp .pack_push
+.pack_num:
+    mov rax, 152                    ; 8 + 16 * 9
+    call alloc64
+    mov r14, rax
+    mov qword [r14], 9
+    mov qword [r14 + 8], 1
+    mov rdx, 0x3FF0000000000000    ; 1.0（标签 0x01）
+    mov [r14 + 16], rdx
+    mov r8, [pack_val]
+    xor r9, r9
+.pack_num_loop:
+    cmp r9, 8
+    jae .pack_push
+    mov rax, r8
+    mov rcx, r9
+    shl rcx, 3
+    shr rax, cl
+    and eax, 0xFF
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    lea rcx, [r9 + 1]
+    shl rcx, 4
+    lea r10, [r14 + 8 + rcx]
+    mov qword [r10], 1
+    mov [r10 + 8], rdx
+    inc r9
+    jmp .pack_num_loop
+.pack_str:
+    mov r8, [pack_val]
+    movzx r9d, word [r8]
+    lea r10, [r9 * 2 + 3]
+    mov rax, r10
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    mov r14, rax
+    mov [r14], r10
+    mov qword [r14 + 8], 1
+    mov rdx, 0x4000000000000000    ; 2.0（标签 0x02）
+    mov [r14 + 16], rdx
+    movzx eax, r9w
+    and eax, 0xFF
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov qword [r14 + 24], 1
+    mov [r14 + 32], rdx
+    movzx eax, r9w
+    shr eax, 8
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov qword [r14 + 40], 1
+    mov [r14 + 48], rdx
+    xor r11, r11
+.pack_str_loop:
+    cmp r11, r9
+    jae .pack_push
+    movzx eax, word [r8 + 2 + r11 * 2]
+    mov edx, eax
+    and eax, 0xFF
+    cvtsi2sd xmm0, rax
+    movq rsi, xmm0
+    lea rcx, [r11 * 2 + 3]
+    shl rcx, 4
+    lea rdi, [r14 + 8 + rcx]
+    mov qword [rdi], 1
+    mov [rdi + 8], rsi
+    shr edx, 8
+    cvtsi2sd xmm0, rdx
+    movq rsi, xmm0
+    lea rcx, [r11 * 2 + 4]
+    shl rcx, 4
+    lea rdi, [r14 + 8 + rcx]
+    mov qword [rdi], 1
+    mov [rdi + 8], rsi
+    inc r11
+    jmp .pack_str_loop
+.pack_push:
+    mov rdx, r14
+    mov rax, 4
     call push_val
     inc rbx
     jmp .loop
@@ -5735,7 +5943,7 @@ exec:
     ; 那已经出了表，于是每一处调用都被判成非尾，帧三两下就用完。
     mov rbx, [rsp + 16]
     ; 尾调用？下一条是「返回」就复用当前帧 —— in_set 的递归全靠这一条，
-    ; 否则十轮递归就要十帧，而帧深只有四。
+    ; 否则十轮递归就要十帧，而帧深只有二十。
     mov rax, [rsp + 0]              ; 调用者的指令数
     lea rcx, [rbx + 1]
     cmp rcx, rax
@@ -5747,7 +5955,7 @@ exec:
     mov rcx, [frame_sp]
     mov rdx, rcx
     inc rcx
-    cmp rcx, 12
+    cmp rcx, 20
     jae .call_miss_frame            ; 帧用完了：宁可停下，也不要盖掉别人的帧
     mov [frame_sp], rcx
     mov rax, [frame_slotbase + rdx * 8]
@@ -5905,6 +6113,16 @@ mov rax, [rsp + 0]
     setc al
     movzx rdx, al
     mov rax, 3
+    call push_val
+    inc rbx
+    jmp .loop
+
+; 负（opcode 24）：翻 f64 的符号位。自举种子的语法分析里有负字面量，走到这里。
+.op_neg:
+    call pop_val
+    mov rcx, 0x8000000000000000
+    xor rdx, rcx
+    mov rax, 1
     call push_val
     inc rbx
     jmp .loop
@@ -6222,6 +6440,48 @@ mov rax, [rsp + 0]
     ret
 
 ; 一次最小的函数调用：把调用者的 pc 与指令流保存起来，切到被调方，跑完再恢复。
+
+; 在 Yunooka 上跑 HMYR 自举种子的 main（默认路径）：argv 只有程序自己一项，
+; 于是编译器把内置的 fn main() -> Int { return 7 } 编出来并打印块数。
+; 入口与指令数是这个种子（74981 字节）的数：main 在偏移 73867、184 条指令。
+; 种子一换就要重算；判据在 tools/run.mjs 的「HMYR 自举种子」一行。
+run_hmyr_seed_test:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push qword [pkg_base]
+    push qword [stack_top]
+    push qword [frame_sp]
+    mov rsi, line_hmyr_begin
+    call puts64
+    mov qword [pkg_base], 0x70000
+    mov r12, 0x70000 + 73867
+    mov r13, 184
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov [hmyr_ret_kind], rax
+    call put_nl64
+    mov rsi, line_hmyr_ret
+    call puts64
+    mov rax, [hmyr_ret_kind]
+    call put_num64
+    call put_nl64
+    mov rsi, line_hmyr_end
+    call puts64
+    pop qword [frame_sp]
+    pop qword [stack_top]
+    pop qword [pkg_base]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ;
 ; 这不是解释「调函数」指令 —— 那还要按名字找函数、传参数、算返回值占哪个槽。
 ; 这一块只试通那条缝：同一个 exec 能不能跑另一个函数、并且回到调用者原来那一步。
@@ -26645,20 +26905,21 @@ rp_b: dq 0
 ; 运算区，push_val 从那里往上走。分成两段是因为「取」读的是槽，而槽不能随运算栈的
 ; 高低漂移 —— 一压一弹之间，槽的位置必须不动。
 ;
-; 帧深四。这个深度是照着非尾调用挑的：in_set 的递归形参里有个下标、每轮加一，十轮
-; 就要十帧，而那条递归是尾调用，所以真正常用的路不吃帧；四帧留给「调完还要接着算」
-; 的那种。
+; 帧深二十（自举种子一跑，十二层不够：编译器的 parser 递归到十几层就会撞上
+; “frames exhausted”）。每帧三十六格槽，二十帧占 0..719；运算区从 720 往上。
+; 槽与运算栈共用两个数组（各 1024 格），运算区还剩 304 格 —— 比十二帧那一版少一点，
+; 但自举编译器的表达式栈用不到那么深。
 align 8
-stack_base equ 432
-stack_kinds: times 768 dq 0
-stack_vals:  times 768 dq 0
+stack_base equ 720
+stack_kinds: times 1024 dq 0
+stack_vals:  times 1024 dq 0
 stack_top:   dq stack_base
 frame_sp:      dq 0
-frame_pc:      times 12 dq 0
-frame_instr:   times 12 dq 0
-frame_count:   times 12 dq 0
-frame_slotbase: times 12 dq 0
-frame_stackbase: times 12 dq stack_base
+frame_pc:      times 20 dq 0
+frame_instr:   times 20 dq 0
+frame_count:   times 20 dq 0
+frame_slotbase: times 20 dq 0
+frame_stackbase: times 20 dq stack_base
 instr_offsets: times 1536 dq 0
 test_arg: dq 1
 ata_buf: dq 0
@@ -26990,6 +27251,12 @@ bi_name_read_dir: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0064, 0x0069, 0x0
 bi_name_read_bytes: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0062, 0x0079, 0x0074, 0x0065, 0x0073
 bi_name_write_text: dw 0x0077, 0x0072, 0x0069, 0x0074, 0x0065, 0x005F, 0x0074, 0x0065, 0x0078, 0x0074
 bi_name_delete_file: dw 0x0064, 0x0065, 0x006C, 0x0065, 0x0074, 0x0065, 0x005F, 0x0066, 0x0069, 0x006C, 0x0065
+bi_name_print: dw 0x0070, 0x0072, 0x0069, 0x006E, 0x0074
+bi_name_argv: dw 0x0061, 0x0072, 0x0067, 0x0076
+bi_name_nfc: dw 0x006E, 0x0066, 0x0063
+bi_name_is_letter: dw 0x0069, 0x0073, 0x005F, 0x006C, 0x0065, 0x0074, 0x0074, 0x0065, 0x0072
+bi_name_is_mark: dw 0x0069, 0x0073, 0x005F, 0x006D, 0x0061, 0x0072, 0x006B
+bi_name_pack_value: dw 0x0070, 0x0061, 0x0063, 0x006B, 0x005F, 0x0076, 0x0061, 0x006C, 0x0075, 0x0065
 builtin_table:
     dq 3
     dq bi_name_len
@@ -27108,6 +27375,24 @@ dq exec.op_lookup
     dq 11
     dq bi_name_delete_file
     dq exec.op_delete_file
+    dq 5
+    dq bi_name_print
+    dq exec.op_print
+    dq 4
+    dq bi_name_argv
+    dq exec.op_argv
+    dq 3
+    dq bi_name_nfc
+    dq exec.op_nfc
+    dq 9
+    dq bi_name_is_letter
+    dq exec.op_is_letter
+    dq 7
+    dq bi_name_is_mark
+    dq exec.op_is_mark
+    dq 10
+    dq bi_name_pack_value
+    dq exec.op_pack
     dq 0
     dq 0
     dq 0
@@ -27116,7 +27401,16 @@ dq exec.op_lookup
 ; 也是这个形状 —— 所以这两份既是参数，也是「索引」的对照物。
 char7: dw 1, 0x0037
 chara: dw 1, 0x0061
+argv_prog: dw 4, 0x0070, 0x0061, 0x0063, 0x006B
+hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
+hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
+pack_kind: dq 0
+pack_val: dq 0
+hmyr_ret_kind: dq 0
 line_unknown_builtin: db "Yunooka: unknown builtin", 13, 10, 0
+line_hmyr_begin: db "Yunooka: hmyr seed compile begin", 13, 10, 0
+line_hmyr_ret: db "Yunooka: hmyr seed compile ret ", 0
+line_hmyr_end: db "Yunooka: hmyr seed compile end", 13, 10, 0
 line_isdigit7: db "Yunooka: is_digit('7') -> ", 0
 line_isdigita: db "Yunooka: is_digit('a') -> ", 0
 line_true: db "true", 13, 10, 0
