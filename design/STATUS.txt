@@ -1996,3 +1996,21 @@ KID 的两块砖，以及它们带出的三个洞
 
   结果：node tools/run.mjs exit 0（当前 JS 包与旧 47,310 包都验过）；
   node tools/langs.mjs 13 项全过；node tools/audit.mjs 全过（177 个判据全挂）。
+
+2027-01-01 续记（二）：自举种子编出的 HIREN 包跑通
+--------------------------------------------------------------------
+
+  上一段的「HMYR 自举种子包停在 lycoris 准入」已查清并修好。根因在 HMYR 的
+  self/body.hmoca 收名从：只把圆括号当嵌套，记录类型 {…} 的逗号被当作参数分隔，
+  五个 LY_ 函数的参数被编多；HMYR 提交 56d5c37 修了它，种子 74836 → 74981 字节。
+  新种子编 HIREN lib/myon_vm.hmoca 得 48,089 字节、sha256 前缀 02dd027c7e778e5d，
+  与 JS 包逐字节相同。把这份包（build/seed-fixed.hmtn）挂到 docs/hiren.hmtn：
+  node tools/build.mjs --seed build/seed.hmyrb --hiren ... exit 0；
+  node tools/run.mjs exit 0；HIREN 行协议（宿主行未识别、探针「你好」寒暄、
+  离线天气带来源、键盘行、Lycoris 入口/准入与四份签名、文件命令十段块）、
+  扇区回收（1215）、UTF-8 宿主口、声明同居与五行全过。至此「跑自举产物」通过。
+
+  YNOK 启动用的 build/seed.hmyrb 仍是 74594 字节的旧种子（旧 HMYR 仓库的），
+  未随 HMYR 的 74981 更新 —— 启动只要求 HMYRB 魔数与这版字节码，这次验证的是
+  HIREN 包由新种子编出。almanac/ 的五个文件（939,094 字节）仍未挂盘，YNOK 仍只挂
+  weather.txt、不联网。
