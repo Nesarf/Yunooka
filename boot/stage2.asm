@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 357
+stage2_sectors equ 375
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1231,6 +1231,12 @@ long_entry:
     call run_hmyr_seed_test
     ; 第二格：argv 带输出路径与源路径，读 src.hmoca 并写出 out.hmyrb。
     call run_hmyr_seed_source_test
+    ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），两块输出。
+    call run_hmyr_seed_import_test
+    ; 第四格：真实 self 源码的一份（paths.hmoca，3,643 字节 → 4 块 1,697 字节）；
+    ; 盘上没有 self 目录（没给 --hmyr-self）时跳过。全量 12 份在 30 MB 的堆墙下放不下，
+    ; 那一格留在文档里，不在这里假装。
+    call run_hmyr_seed_self_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
     ; Myon 接 HIREN：一行输入 → 一整块应答（同一个包在 VM 里跑真实的 NL 字节码）。
@@ -2677,9 +2683,34 @@ cmp_values:
 exec:
     call scan_instrs
     xor rbx, rbx                    ; pc
+    mov qword [exec_steps], 0
 .loop:
     cmp rbx, r13
     jae .none
+    ; 只在一趟指定运行的调试里计数并每 16M 条报一次：执行到哪一步，比「串口停在
+    ; 上一行」多一个可核对的事实。exec_trace 为 0 时（默认）两支指令就走开。
+    inc qword [exec_steps]
+    mov rax, [exec_steps]
+    test rax, 0xFFFFFF
+    jnz .no_step_report
+    cmp qword [exec_trace], 0
+    je .no_step_report
+    push rbx
+    push r12
+    push r13
+    push r14
+    push rsi
+    mov rsi, line_exec_steps
+    call puts64
+    mov rax, [exec_steps]
+    call put_num64
+    call put_nl64
+    pop rsi
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+.no_step_report:
     mov rsi, [instr_offsets + rbx * 8]
     movzx eax, byte [rsi]
     inc rsi
@@ -3280,7 +3311,7 @@ exec:
     inc rbx
     jmp .loop
 .op_argv_three:
-    ; 源编译那一趟：pack / out.hmyrb / /src.hmoca。
+    ; 源编译：pack / <out> / <src>，后两项按 argv_mode 从表里取。
     mov rax, 56                     ; 8 + 16 * 3
     call alloc64
     mov rdx, rax
@@ -3289,11 +3320,16 @@ exec:
     lea rcx, [argv_prog]
     mov [rdx + 16], rcx
     mov qword [rdx + 24], 2
-    lea rcx, [argv_out]
-    mov [rdx + 32], rcx
+    mov rax, [argv_mode]
+    dec rax
+    shl rax, 4
+    lea rcx, [argv_pairs]
+    add rcx, rax
+    mov r8, [rcx]
+    mov [rdx + 32], r8
     mov qword [rdx + 40], 2
-    lea rcx, [argv_src]
-    mov [rdx + 48], rcx
+    mov r8, [rcx + 8]
+    mov [rdx + 48], r8
     mov rax, 4
     call push_val
     inc rbx
@@ -5292,8 +5328,8 @@ exec:
     inc rcx
     jmp .wb_count_loop
 .wb_count_done:
-    cmp r8, 512
-    ja .wb_bad                    ; 多扇区落盘没做：说清楚，不假装写成
+    cmp r8, 262144
+    ja .wb_bad                    ; 上限 256 KB：自举种子的整包 72 KB 在界内
     mov [wb_total], r8
     mov rax, r8
     add rax, 15
@@ -5400,11 +5436,26 @@ exec:
     mov rax, [wb_dir_i]
     cmp rax, [last_dir_pages]
     jb .wb_dir_save
+    ; 数据页：多块输出时不止一页，逐页写回盘。
+    mov qword [wb_data_i], 0
+.wb_data_save:
+    mov r9, [wb_data_i]
+    mov rax, [wb_total]
+    add rax, 511
+    shr rax, 9
+    cmp r9, rax
+    jae .wb_data_done
     mov rdi, [last_write_sec]
+    add rdi, r9
     call fs_load
+    mov r9, [wb_data_i]
     mov rdi, [last_write_sec]
+    add rdi, r9
     call ata_write
     jc .wb_fail
+    inc qword [wb_data_i]
+    jmp .wb_data_save
+.wb_data_done:
     mov rdi, 1024
     call fs_load
     mov rdi, 1024
@@ -6148,7 +6199,7 @@ exec:
     mov rcx, [frame_sp]
     mov rdx, rcx
     inc rcx
-    cmp rcx, 20
+    cmp rcx, 32
     jae .call_miss_frame            ; 帧用完了：宁可停下，也不要盖掉别人的帧
     mov [frame_sp], rcx
     mov rax, [frame_slotbase + rdx * 8]
@@ -6707,41 +6758,207 @@ run_hmyr_seed_source_test:
     mov rax, [hmyr_ret_kind]
     call put_num64
     call put_nl64
-    ; 把 out.hmyrb 从盘上读回来，报字节数和 FNV-1a
+    ; 从盘上把 out.hmyrb 读回来，报字节数和 FNV-1a
     mov rdi, verify_out_path
-    call fs_open_path
-    test rax, rax
-    jz .src_out_miss
-    mov r12, rbx                    ; 字节数
-    mov rsi, [last_addr]
-    mov r8d, 0x811C9DC5
-    xor rcx, rcx
-.src_fnv:
-    cmp rcx, r12
-    jae .src_fnv_done
-    movzx eax, byte [rsi + rcx]
-    xor r8d, eax
-    imul r8d, r8d, 0x01000193
-    inc rcx
-    jmp .src_fnv
-.src_fnv_done:
-    push r8
     mov rsi, line_hmyr_src_out
-    call puts64
-    mov rax, r12
-    call put_num64
-    mov al, ' '
-    call putc64
-    pop rax
-    call put_hex64
-    call put_nl64
-    jmp .src_out_done
+    call verify_file_disk
+    test rax, rax
+    jnz .src_out_done
 .src_out_miss:
     mov rsi, line_hmyr_src_miss
     call puts64
 .src_out_done:
     mov rsi, line_hmyr_src_end
     call puts64
+    pop qword [frame_sp]
+    pop qword [stack_top]
+    pop qword [pkg_base]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 从盘上把整份文件读回堆（按扇区 ATA 读），算 FNV-1a 并打印
+; 「<前缀><字节数> <16 位十六进制哈希>」。rdi = α:/... 路径，rsi = 前缀串。
+; 出 rax = 1 成功，0 打不开或读失败；失败时调用者补打自己的 miss 行。
+verify_file_disk:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [vf_path], rdi
+    mov [vf_prefix], rsi
+    mov rdi, [vf_path]
+    call fs_open_path
+    test rax, rax
+    jz .vf_miss
+    mov [vf_len], rbx
+    mov [vf_sec], r15
+    mov rax, rbx
+    add rax, 511
+    shr rax, 9
+    mov [vf_pages], rax
+    shl rax, 9
+    add rax, 15
+    and rax, -16
+    call alloc64
+    mov [vf_buf], rax
+    mov qword [vf_i], 0
+.vf_loop:
+    mov rcx, [vf_i]
+    cmp rcx, [vf_pages]
+    jae .vf_read_done
+    mov rdi, [vf_sec]
+    add rdi, rcx
+    mov rsi, [vf_buf]
+    mov rax, rcx
+    shl rax, 9
+    add rsi, rax
+    call ata_read
+    jc .vf_miss
+    inc qword [vf_i]
+    jmp .vf_loop
+.vf_read_done:
+    mov rsi, [vf_buf]
+    mov r8d, 0x811C9DC5
+    xor rcx, rcx
+.vf_fnv:
+    cmp rcx, [vf_len]
+    jae .vf_fnv_done
+    movzx eax, byte [rsi + rcx]
+    xor r8d, eax
+    imul r8d, r8d, 0x01000193
+    inc rcx
+    jmp .vf_fnv
+.vf_fnv_done:
+    mov [vf_hash], r8
+    mov rsi, [vf_prefix]
+    call puts64
+    mov rax, [vf_len]
+    call put_num64
+    mov al, ' '
+    call putc64
+    mov rax, [vf_hash]
+    call put_hex64
+    call put_nl64
+    mov rax, 1
+    jmp .vf_done
+.vf_miss:
+    xor eax, eax
+.vf_done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 第三格：带 import 的源。docs/self/entry.hmoca 引 ./helper.hmoca（20 个函数），
+; argv_mode=2 给 pack / out2.hmyrb / /docs/self/entry.hmoca；输出 676 字节、2 个块，
+; 从盘上读回后的 FNV-1a 应是 995241d7（桌面 JS 编译器同一份源）。
+run_hmyr_seed_import_test:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push qword [pkg_base]
+    push qword [stack_top]
+    push qword [frame_sp]
+    mov rsi, line_hmyr_imp_begin
+    call puts64
+    mov qword [argv_mode], 2
+    mov qword [pkg_base], 0x70000
+    mov r12, 0x70000 + 73867
+    mov r13, 184
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [argv_mode], 0
+    mov [hmyr_ret_kind], rax
+    call put_nl64
+    mov rsi, line_hmyr_imp_ret
+    call puts64
+    mov rax, [hmyr_ret_kind]
+    call put_num64
+    call put_nl64
+    mov rdi, verify_out2_path
+    mov rsi, line_hmyr_imp_out
+    call verify_file_disk
+    test rax, rax
+    jnz .imp_out_done
+    mov rsi, line_hmyr_imp_miss
+    call puts64
+.imp_out_done:
+    mov rsi, line_hmyr_imp_end
+    call puts64
+    pop qword [frame_sp]
+    pop qword [stack_top]
+    pop qword [pkg_base]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 第四格：真实 self 源码的一份。盘上 /self/paths.hmoca 在时，argv_mode=3 给
+; pack / out3.hmyrb / /self/paths.hmoca；paths.hmoca 是十二份自举源里一份无 import
+; 的模块（3,643 字节、七函数），种子读它、编出 1,697 字节（4 个块），从盘上读回的
+; FNV-1a 应是 c4fc5016 —— 与桌面 JS 编译器对同一份源的读数相同。
+; 为什么不是十二份一起：那要越过 30 MB 的堆墙，HMYR 自己的 C 机器也要 3.7 GB 与
+; 四十亿步。这一格的边界写在这里，不藏。
+; 盘上没有 self/paths.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
+run_hmyr_seed_self_test:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push qword [pkg_base]
+    push qword [stack_top]
+    push qword [frame_sp]
+    mov rdi, self_probe_path
+    call fs_open_path
+    test rax, rax
+    jz .self_skip
+    mov rsi, line_hmyr_self_begin
+    call puts64
+    mov qword [argv_mode], 3
+    mov qword [pkg_base], 0x70000
+    mov r12, 0x70000 + 73867
+    mov r13, 184
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [argv_mode], 0
+    mov [hmyr_ret_kind], rax
+    call put_nl64
+    mov rsi, line_hmyr_self_ret
+    call puts64
+    mov rax, [hmyr_ret_kind]
+    call put_num64
+    call put_nl64
+    mov rdi, verify_out3_path
+    mov rsi, line_hmyr_self_out
+    call verify_file_disk
+    test rax, rax
+    jnz .self_out_done
+    mov rsi, line_hmyr_self_miss
+    call puts64
+.self_out_done:
+    mov rsi, line_hmyr_self_end
+    call puts64
+    jmp .self_ret
+.self_skip:
+    mov rsi, line_hmyr_self_skip
+    call puts64
+.self_ret:
     pop qword [frame_sp]
     pop qword [stack_top]
     pop qword [pkg_base]
@@ -17803,11 +18020,22 @@ fs_write_file:
     mov r12, rdi                   ; 文件名
     mov r13, rsi                   ; 数据
     mov r14, rcx                   ; 字节数
+    ; 页数：ceil(字节数 / 512)，至少一页。多页时从尾部连续取，单页照旧走空闲链。
+    mov rax, r14
+    add rax, 511
+    shr rax, 9
+    test rax, rax
+    jnz .pages_ready
+    mov rax, 1
+.pages_ready:
+    mov [fs_wr_pages], rax
     mov rdi, 1024
     call fs_load
     mov rbx, rsi                   ; 超级块
     ; 分配：先弹超级块 +32 的空闲链；链空才从尾部取（总数 - 空闲）。
     mov qword [alloc_from_free], 0
+    cmp qword [fs_wr_pages], 1
+    ja .alloc_tail_multi
     mov eax, [rbx + 32]
     test eax, eax
     jz .alloc_tail
@@ -17819,6 +18047,15 @@ fs_write_file:
     mov eax, [rsi]
     mov [rbx + 32], eax
     mov r15, [last_write_sec]
+    jmp .alloc_ready
+.alloc_tail_multi:
+    mov eax, [rbx + 24]            ; 尾部还剩几格
+    cmp rax, [fs_wr_pages]
+    jb .fail                       ; 放不下：不假装写成
+    mov eax, [rbx + 8]
+    sub eax, [rbx + 24]
+    mov r15d, eax
+    mov [last_write_sec], r15
     jmp .alloc_ready
 .alloc_tail:
     mov eax, [rbx + 8]
@@ -17918,7 +18155,8 @@ fs_write_file:
 .exists_no_oldfree:
     cmp qword [alloc_from_free], 0
     jne .exists_nodec
-    dec dword [rbx + 24]
+    mov eax, [fs_wr_pages]
+    sub [rbx + 24], eax
 .exists_nodec:
     mov rax, 1
     jmp .done
@@ -17979,7 +18217,8 @@ fs_write_file:
     rep movsb
     cmp qword [alloc_from_free], 0
     jne .slot_nodec
-    dec dword [rbx + 24]           ; 空闲数减一
+    mov eax, [fs_wr_pages]
+    sub [rbx + 24], eax            ; 空闲数减去占的页数
 .slot_nodec:
     mov rax, 1
     jmp .done
@@ -26995,9 +27234,29 @@ alloc64:
     add rax, 15
     and rax, -16
     mov rdx, [heap_next]
-    add [heap_next], rax
+    push rcx
+    mov rcx, rdx
+    add rcx, rax
+    ; 三十兆字节的墙：堆从 0x400000 起，而内存到 0x2000000 为止。越过这面墙的话
+    ; 接下来写的是物理内存之外 —— 症状不是报错，是整个虚拟机停在那里，串口
+    ; 停在上一行。所以这里宁可停下来并把 heap_next 打出来，也不静默地写坏。
+    cmp rcx, 0x1E00000
+    jae .heap_full
+    mov [heap_next], rcx
+    pop rcx
     mov rax, rdx
     ret
+.heap_full:
+    mov [heap_next], rcx
+    mov rsi, line_heap_full
+    call puts64
+    mov rax, [heap_next]
+    call put_hex64
+    call put_nl64
+    cli
+.hf_hang:
+    hlt
+    jmp .hf_hang
 
 ; 打印 rax 的十六位十六进制（大写）。用 rol 从最高四位开始取 —— 十六个字符正好是
 ; 一个 64 位地址的宽度，前面补零比省略更能看出对齐。
@@ -27175,21 +27434,21 @@ rp_b: dq 0
 ; 运算区，push_val 从那里往上走。分成两段是因为「取」读的是槽，而槽不能随运算栈的
 ; 高低漂移 —— 一压一弹之间，槽的位置必须不动。
 ;
-; 帧深二十（自举种子一跑，十二层不够：编译器的 parser 递归到十几层就会撞上
-; “frames exhausted”）。每帧三十六格槽，二十帧占 0..719；运算区从 720 往上。
-; 槽与运算栈共用两个数组（各 1024 格），运算区还剩 304 格 —— 比十二帧那一版少一点，
-; 但自举编译器的表达式栈用不到那么深。
+; 帧深三十二。二十帧时，种子编一份真实 self 源（paths.hmoca）走到 parser 递归就撞上
+; “frames exhausted”：二十层是「读一棵 → 读多从 → 编源码 → 编声明 → 编语句 → 编表达式」
+; 这条链叠起来不够用的结果。每帧仍是三十六格槽，三十二帧占 0..1151；运算区从 1152 起。
+; 槽与运算栈共用两个数组（各 1456 格），运算区仍留 304 格。
 align 8
-stack_base equ 720
-stack_kinds: times 1024 dq 0
-stack_vals:  times 1024 dq 0
+stack_base equ 1152
+stack_kinds: times 1456 dq 0
+stack_vals:  times 1456 dq 0
 stack_top:   dq stack_base
 frame_sp:      dq 0
-frame_pc:      times 20 dq 0
-frame_instr:   times 20 dq 0
-frame_count:   times 20 dq 0
-frame_slotbase: times 20 dq 0
-frame_stackbase: times 20 dq stack_base
+frame_pc:      times 32 dq 0
+frame_instr:   times 32 dq 0
+frame_count:   times 32 dq 0
+frame_slotbase: times 32 dq 0
+frame_stackbase: times 32 dq stack_base
 instr_offsets: times 1536 dq 0
 test_arg: dq 1
 ata_buf: dq 0
@@ -27350,6 +27609,7 @@ tw_i: dq 0
 tw_w: dq 0
 nk_buf: dw 0, 0
 line_slurp_miss: db "Yunooka: slurp miss at ", 0
+line_heap_full: db "Yunooka: heap full at ", 0
 slurp_buf: times 520 db 0
 ; save 内置用的两块缓冲：名字（去掉长度前缀、以零码元收尾）与内容（码元压成字节）。
 save_buf: times 512 db 0
@@ -27678,8 +27938,17 @@ chara: dw 1, 0x0061
 argv_prog: dw 4, 0x0070, 0x0061, 0x0063, 0x006B
 argv_out: dw 9, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
 argv_src: dw 10, 0x002F, 0x0073, 0x0072, 0x0063, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+argv_out2: dw 10, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
+argv_src2: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0065, 0x006E, 0x0074, 0x0072, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+argv_out3: dw 10, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
+argv_src3: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0070, 0x0061, 0x0074, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+; argv_mode - 1 作下标：偶数项是输出路径，奇数项是源路径。
+argv_pairs: dq argv_out, argv_src, argv_out2, argv_src2, argv_out3, argv_src3, 0, 0
 ; 源编译那一趟写出的文件读回时用的全路径（α:/out.hmyrb，零码元收尾）。
 verify_out_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
+verify_out2_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
+verify_out3_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
+self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0070, 0x0061, 0x0074, 0x0068, 0x0073, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
 hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
 hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
 pack_kind: dq 0
@@ -27690,7 +27959,17 @@ wb_val: dq 0
 wb_total: dq 0
 wb_buf: dq 0
 wb_dir_i: dq 0
+wb_data_i: dq 0
 wb_name: times 260 dw 0
+fs_wr_pages: dq 0
+vf_path: dq 0
+vf_prefix: dq 0
+vf_len: dq 0
+vf_sec: dq 0
+vf_pages: dq 0
+vf_i: dq 0
+vf_buf: dq 0
+vf_hash: dq 0
 line_unknown_builtin: db "Yunooka: unknown builtin", 13, 10, 0
 line_wb_fail: db "Yunooka: write_bytes failed", 13, 10, 0
 line_hmyr_begin: db "Yunooka: hmyr seed compile begin", 13, 10, 0
@@ -27701,6 +27980,17 @@ line_hmyr_src_ret: db "Yunooka: hmyr seed source ret ", 0
 line_hmyr_src_out: db "Yunooka: hmyr seed source out ", 0
 line_hmyr_src_miss: db "Yunooka: hmyr seed source out miss", 13, 10, 0
 line_hmyr_src_end: db "Yunooka: hmyr seed source end", 13, 10, 0
+line_hmyr_imp_begin: db "Yunooka: hmyr seed import begin", 13, 10, 0
+line_hmyr_imp_ret: db "Yunooka: hmyr seed import ret ", 0
+line_hmyr_imp_out: db "Yunooka: hmyr seed import out ", 0
+line_hmyr_imp_miss: db "Yunooka: hmyr seed import out miss", 13, 10, 0
+line_hmyr_imp_end: db "Yunooka: hmyr seed import end", 13, 10, 0
+line_hmyr_self_begin: db "Yunooka: hmyr seed self begin", 13, 10, 0
+line_hmyr_self_ret: db "Yunooka: hmyr seed self ret ", 0
+line_hmyr_self_out: db "Yunooka: hmyr seed self out ", 0
+line_hmyr_self_miss: db "Yunooka: hmyr seed self out miss", 13, 10, 0
+line_hmyr_self_end: db "Yunooka: hmyr seed self end", 13, 10, 0
+line_hmyr_self_skip: db "Yunooka: hmyr seed self skip", 13, 10, 0
 line_isdigit7: db "Yunooka: is_digit('7') -> ", 0
 line_isdigita: db "Yunooka: is_digit('a') -> ", 0
 line_true: db "true", 13, 10, 0
@@ -29401,6 +29691,7 @@ div_prog:
     db 28                           ; 返回
 line_bad_kind: db "  kind=", 0
 line_unknown_op: db "  unknown op ", 0
+line_exec_steps: db "Yunooka: exec steps ", 0
 line_got: db "Yunooka: fn116 returned", 13, 10, 0
 
 ; 分配器的游标。从 4 MB 起 —— 前 4 MB 已经被引导扇区、第二段、页表占着，种子在
@@ -29408,6 +29699,8 @@ line_got: db "Yunooka: fn116 returned", 13, 10, 0
 ; 与指令位宽无关。
 align 8
 heap_next: dq 0x400000
+exec_steps: dq 0
+exec_trace: dq 0
 
 ; 种子的真实字节数，由 tools/build.mjs 编译之后按符号写进来。用 32 位是因为种子
 ; 七万多字节，十六位装不下。放在数据区末尾，好让构建那一侧按符号表找到它。

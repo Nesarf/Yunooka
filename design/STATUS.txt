@@ -7,12 +7,12 @@ Yunooka 的现在
 数（都是量出来的，不是估的）
 ----------------------------
 
-    判据        179 条，全在 run.mjs 的某条链上
+    判据        181 条，全在 run.mjs 的某条链上
     事件        13 个 event= 行，每一个都有判据在读
     PLAN        68 个目标：46 done、10 blocked、10 open、2 active
-    第二段      占 357 个扇区，上限 384（余二十七格）
-    三条链      引导 1 + 加载器 8 + 主体 357 —— 种子从第 366 个扇区起
-    预读        1024 起盖 128 个扇区（到第 1151），最后一份在第 1107 号
+    第二段      占 375 个扇区，上限 384（余九格）
+    三条链      引导 1 + 加载器 8 + 主体 375 —— 种子从第 384 个扇区起
+    预读        1024 起盖 128 个扇区（到第 1151），最后一份在第 1111 号
     种子        74981 字节、版本 1、203 个函数（147 个扇区）。真包，不再是占位
     根目录      两个扇区（1025 与 1026），docs 在 1027，数据区从 1028 起
 
@@ -2116,3 +2116,53 @@ KID 的两块砖，以及它们带出的三个洞
   argv 三参写死在 argv_out/argv_src；样本源无 import，file_exists/read_text 的
   ./ 归一仍没做（这一趟 argv 用 /src.hmoca 绝对形）；nfc 与粗字符表、pack_value
   的元组/记录编码等上一轮边界照旧。下一步是带 import 树的真实 self 源与多块输出。
+
+2027-01-01 续记（七）：导入树、多块写与一份真实 self 源
+--------------------------------------------------------
+
+  这一轮把种子从「一个样本源、一个扇区、不认 import」推到「一棵 import 树、多块
+  落盘、一份真实 self 模块」。
+
+  一、导入树与多块输出。build.mjs 盘根新增 self/ 目录（selfdir 页，helper.hmoca
+  二十个 f 函数、entry.hmoca 引 ./helper.hmoca，以及 --hmyr-self 挂进来的十二份
+  self 源码，共 14 条一页装得下）；根序在 src.hmoca 之后加 self，静态名字 30→31，
+  预读最后一份仍是第 1111 号（自举源按块读，放数据区最后）。stage2 的 write_bytes
+  上限 512→262144 字节，fs_write_file 支持多页（页数 ceil(len/512) 至少一页；多页
+  从尾部连续取 pages 格、检查 tail_free，成功时空闲数减 pages），write_bytes 写回
+  目录页后按数据页逐页 ATA 写、再写超级块。argv 改成 argv_pairs 表（argv_mode
+  1/2/3 各一组 out/src）。第三格导入树用 /self/entry.hmoca（17 码元）→
+  /self/helper.hmoca，输出「2 个块 → out2.hmyrb」、ret 1，盘上读回 676 字节、
+  FNV 995241d7 —— 与桌面 JS 编译器对同一棵树（21 个函数）一致。
+
+  二、一份真实 self 源。--hmyr-self <dir> 把 HMYR 自举层的十二份源码挂到盘根
+  self/ 下；第四格（self）argv 用 /self/paths.hmoca（17 码元）—— 十二份里一份
+  无 import 的模块（3,643 字节、七函数）。它走 20 帧时在 parser 递归撞上
+  frames exhausted；帧深抬到 32（stack_base 1152、两个栈数组各 1456 格、五张帧表
+  各 32 格），第二段 360→375 扇区、实到 191588、余 5020。再跑：串口 begin /
+  「4 个块 → out3.hmyrb」/ ret 1 / out 1697 C4FC5016，与桌面 JS 编译器同源。
+  多块写因此走完第二次（4 页）。
+
+  三、堆墙与全量的边界。十二份一起在 32 MiB 上跑不过：alloc64 在 0x1E00000 打出
+  heap full at 0000000001E00C60（新加的 30 MiB 墙，内存到 0x2000000 为止）。
+  HMYR 自己的 C 机器编六份要 3.7 GB、四十亿步（test/bootstrap-seed.test.mjs 的
+  HMYR_HEAVY 段），十二份更大。所以这一轮的真源判据只编一份模块；全量留给 GC
+  或更大的机器。这是量出来的边界，MEMORY.txt 也记了。
+
+  四、第二趟的等待。save 不再是最晚的段落：四格种子测试（含真源编译几十秒）排在
+  save 与 HIREN 之间，第二趟在 save 后 1.8 秒断电，HIREN 写删没跑到，HIREN删落盘
+  红成「第二趟若报文件已存在」。改成有 HIREN 包时等 hiren delete end，没有才退回
+  save；重跑即全绿。
+
+  实测（build 带 --seed build/seed.hmyrb --hiren 'D:\Hiou Rengo\build\myon_vm.hmtn'
+  --hmyr-self 'D:\himeyuri\self'）：build exit 0（第二段 375 扇区/192000 字节、
+  种子 74981 写进偏移 191584、实到 191588、余 5020、种子从第 384 扇区起、预读最后
+  1111、索引表 40 条/静态 31 个）；run exit 0、270.6 秒（四格种子全过：90
+  4A62D6F8 / 676 995241D7 / 1697 C4FC5016；此电脑 甲 34 乙 2；HIREN删落盘 第二趟
+  仍写新建并删成功；其余判据全过）。run.mjs 新增判据「种子导入编译器」「种子真源
+  编译器」，判据总数 181；audit 181 条全挂链上，langs 13 passed、0 failed。
+
+  边界：write_bytes 不认子路径，多页覆盖旧大文件时不回收旧扇区；./ 归一靠种子侧
+  拼路径（宿主 file_exists/read_text 照旧把 / 当绝对形）；nfc 与粗 Unicode 表、
+  pack_value 的元组/记录编码照旧；exec 里加了每 16M 步一行「Yunooka: exec steps」
+  的计数（exec_trace 默认 0，真源测试里没启用，开它会让 begin 与 ret 之间多出
+  那几行）；堆墙 30 MiB 是 alloc64 里新加的，越过即打 heap full 并停在那里。

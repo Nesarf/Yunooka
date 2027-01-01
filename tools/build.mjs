@@ -2999,6 +2999,28 @@ const 海伦参 = (() => {
   const i = process.argv.indexOf("--hiren");
   return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
 })();
+// --hmyr-self <dir>：HMYR 仓库的 self/ 目录。给了就把自举编译器要的十二份源码挂到
+// 根下 self/，供第三格（导入树）与第四格（真实 self 源）读取；不给时 self/ 只有
+// 测试用的 helper.hmoca 与 entry.hmoca。
+const 自举源参 = (() => {
+  const i = process.argv.indexOf("--hmyr-self");
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+})();
+const 自举源表 = (() => {
+  if (!自举源参) return [];
+  const 名们 = [
+    "lex.hmoca", "trees.hmoca", "chain.hmoca", "stmt.hmoca", "body.hmoca",
+    "wide.hmoca", "f64.hmoca", "compile-number.hmoca", "compile-builtins.hmoca",
+    "compile.hmoca", "paths.hmoca", "pack.hmoca",
+  ];
+  const 表 = [];
+  for (const 名 of 名们) {
+    const 路径 = path.join(自举源参, 名);
+    if (!fs.existsSync(路径)) 失败("--hmyr-self 缺文件：" + 路径);
+    表.push({ 名: "self-" + 名, 盘名: 名, 内容: fs.readFileSync(路径) });
+  }
+  return 表;
+})();
 let 海伦字节 = Buffer.alloc(0);
 if (海伦参) {
   if (!fs.existsSync(海伦参)) 失败("给的 --hiren 包不在：" + 海伦参);
@@ -3080,6 +3102,15 @@ const 自举源 = Buffer.from(
   "fn answer() -> Int {\n  return 42\n}\nfn main() -> Int {\n  return answer()\n}\n",
   "utf8",
 );
+// 第三格用的导入树：entry.hmoca 引 ./helper.hmoca（20 个函数），合成 676 字节、2 个块。
+const 引源库 = Buffer.from(
+  Array.from({ length: 20 }, (_, i) => "fn f" + i + "() -> Int { return " + (i + 1) + " }").join("\n") + "\n",
+  "utf8",
+);
+const 引源入口 = Buffer.from(
+  "引入 \"./helper.hmoca\"\nfn main() -> Int { return f0() + f19() }\n",
+  "utf8",
+);
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -3132,6 +3163,10 @@ const 数据区清单 = [
   // 是唯一一个「推后别人、但不推后按块读的那一份」的地方。
   { 名: "kana.txt", 内容: 假名文本, 扇区: 1 },
   { 名: "src.hmoca", 内容: 自举源, 扇区: 1 },
+  // 根下的 self 目录：第三格（导入树）与后面真实 self 源共用。
+  { 名: "selfdir", 内容: Buffer.alloc(512), 扇区: 1 },
+  { 名: "selfhelper", 内容: 引源库 },
+  { 名: "selfentry", 内容: 引源入口, 扇区: 1 },
   // 离线天气数据包（样例 v1）。与 kana.txt 一样放在字库之前，保证在预读窗口里：
   // 探针读它走 file_exists 与 read_text，两条路都从预读区取字节。
   ...(天气包 ? [{ 名: "weather.txt", 内容: 天气包, 扇区: 1 }] : []),
@@ -3160,7 +3195,9 @@ const 数据区清单 = [
   ...(海伦字节.length ? [{ 名: "hiren.hmtn", 内容: 海伦字节 }] : []),
   // 黄历的月文件也是按块读：总约 939 KB，放在最后免得推别人的扇区号。
   ...(黄历 ? 黄历.flatMap((x) => x.月们.map((m) => ({ 名: "almanac-" + x.年 + "-" + m.月, 内容: m.内容 }))) : []),
-];
+  // 真实 self 源也按块读（12 份约 150 KB），放在最后免得推前面小文件的扇区号。
+  ...自举源表.map((x) => ({ 名: x.名, 内容: x.内容 })),
+  ];
 let 游 = 数据起;
 for (const f of 数据区清单) {
   f.起 = 游;
@@ -3209,6 +3246,7 @@ for (const [名, 变量] of [["core.bin", 核心清单起], ["sign.bin", 签名�
 // 所以「预读要盖住它」这件事对它没有意义，而全量十二兆也盖不住。把按块读的名字
 // 放成一张表而不是写一句 if：以后再有第二份大文件，加一个名字就够。
 const 按块读 = new Set(["font.hmft", "hiren.hmtn"]);
+for (const x of 自举源表) 按块读.add(x.名);
 if (黄历) for (const x of 黄历) for (const m of x.月们) 按块读.add("almanac-" + x.年 + "-" + m.月);
 最后一份扇区 = 0;
 {
@@ -3252,7 +3290,7 @@ const 根目录 = Buffer.alloc(根目录扇区数 * 512);
 const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hmtn",
   "baselib.bin",
   "eicar.txt", "clean.txt", "rules.txt", "plot.txt", "fake.txt",
-  "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "src.hmoca", "edit.hmtn", "font.hmft"];
+  "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "src.hmoca", "self", "edit.hmtn", "font.hmft"];
 // weather.txt 跟在 font.hmft 后面写条目：根目录第二扇区还有余量，
 // 按名字查它要的是「表里有这一条」，与数据区里它排在 kana.txt 之后互不冲突。
 if (天气包) 根序.push("weather.txt");
@@ -3265,6 +3303,10 @@ for (const 名 of 根序) {
   }
   if (名 === "almanac") {
     根位 = 条目(根目录, 根位, "almanac", 1, 取起("almanac"), 0);
+    continue;
+  }
+  if (名 === "self") {
+    根位 = 条目(根目录, 根位, "self", 1, 取起("selfdir"), 0);
     continue;
   }
   根位 = 条目(根目录, 根位, 名, 0, 取起(名), 取长(名));
@@ -3300,6 +3342,16 @@ if (莱科丽斯) {
   子位2 = 写条目(子目录2, 子位2, "library-20261229-v2.sig", 0, 取起("lycorisv2sig"), 莱科丽斯.v2签.length);
   子位2 = 写条目(子目录2, 子位2, "record-20261229.txt", 0, 取起("lycorisrec"), 莱科丽斯.记录.length);
   写条目(子目录2, 子位2, "record-20261229.sig", 0, 取起("lycorisrecsig"), 莱科丽斯.记录签.length);
+}
+
+// 自举源目录：根下 self 的目录页。第三格的 helper/entry 先占一格，后面的 real self
+// 源文件也进这里（12 个文件 + 这 2 个 = 14 条，约 492 字节，一页装得下）。
+const 自举目录 = Buffer.alloc(512);
+let 自举位 = 0;
+自举位 = 写条目(自举目录, 自举位, "helper.hmoca", 0, 取起("selfhelper"), 引源库.length);
+自举位 = 写条目(自举目录, 自举位, "entry.hmoca", 0, 取起("selfentry"), 引源入口.length);
+for (const x of 自举源表) {
+  自举位 = 写条目(自举目录, 自举位, x.盘名, 0, 取起(x.名), x.内容.length);
 }
 
 // 黄历的目录内容：almanac → 2026..2030 → 01.txt..12.txt。目录扇区都在字库之前，
@@ -3360,6 +3412,7 @@ try {
   // 踩过一次，症状是「三层路径」与「prog size」同时变红：deep.txt 挂在 sub 底下，
   // 目录链断在那一格，而报出来的是两个看不出关系的读数。
   fs.writeSync(fd, 子目录2, 0, 512, 子目录2号 * 512);
+  fs.writeSync(fd, 自举目录, 0, 512, 取起("selfdir") * 512);
   if (黄历) {
     fs.writeSync(fd, 黄历目录, 0, 512, 取起("almanac") * 512);
     for (const x of 黄历) fs.writeSync(fd, 黄历年目录.get(x.年), 0, 512, 取起("almanacdir-" + x.年) * 512);
