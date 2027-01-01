@@ -2471,11 +2471,34 @@ push_val:
     ret
 
 pop_val:
+    ; 栈空时交回空值，而不是把 stack_top 减到 0 以下。
+    ;
+    ; 2027-01-01 在 YNOK 上跑 HIREN 的问候探针时量的：NL_星期 里 若 月 < 3 { y = y - 1 }
+    ; 的函数体不产出值，编译器随后仍发一条「弃」；JS 那台的栈弹空了只是 undefined，
+    ; 这里却照减一格：读到了栈下面的内存（帧槽或调用者的操作数），并把 stack_top 留低
+    ; 一格 —— 后面的取与加全错位，MY_LineAt 返回数字（种类 1）而不是串。2026-12-28 的
+    ; 问候走的是 月 < 3 为假的支路，值栈上留着一个 null，所以那一趟不显形；月是 1 或 2
+    ; 的日期才踩到。
+    ;
+    ; 「空」不是一个常数：运算栈是共享的，函数被调时调用者可能还压着左操作数（例如
+    ; "A=" + F(...) 里的 "A="）。所以每一帧在 .args_done 记下自己的栈底（frame_stackbase），
+    ; 判空拿它比。只跟 stack_base（432）比时帧 0 的直调是对的，被调函数却会把调用者的
+    ; 左操作数弹掉；而 frame_sp 在弹实参前已经换成新帧，所以 .call_notail 还要先把
+    ; 调用者的栈底抄给新帧。两层都是 2027-01-01 这一天量出来的，判据在 tools/run.mjs
+    ; 的「HIREN 行协议」。
     mov rcx, [stack_top]
+    mov rax, [frame_sp]
+    cmp rcx, [frame_stackbase + rax * 8]
+    jbe .empty
     dec rcx
     mov [stack_top], rcx
     mov rax, [stack_kinds + rcx * 8]
     mov rdx, [stack_vals + rcx * 8]
+    ret
+.empty:
+    ; 空值：种类 0、内容 0。与 JS 那台的 undefined 在「弃」与判真面前同样不通真。
+    xor eax, eax
+    xor edx, edx
     ret
 
 ; 判真：rax 种类、rdx 内容。清进位为真，置进位为假。
@@ -5682,7 +5705,13 @@ exec:
     mov rax, [frame_slotbase + rdx * 8]
     add rax, 36                     ; 三十六格一帧
     mov [frame_slotbase + rcx * 8], rax
-    mov rax, [rsp + 0]
+    ; 弹实参时 frame_sp 已经是新帧了，而实参还在调用者的运算栈上 —— 所以新帧的栈底
+    ; 先抄调用者的，等实参弹完（.args_done）再改成它的起点。少了这一步，第二次调用
+    ; 会拿上一次留下的栈底判空，把实参当成空栈弹掉（2027-01-01 量到的：NL_要塔罗
+    ; 嵌在 NL_处理 的实参中间，之后那次八参调用只弹了四个实参）。
+    mov rax, [frame_stackbase + rdx * 8]
+    mov [frame_stackbase + rcx * 8], rax
+mov rax, [rsp + 0]
     mov [frame_count + rdx * 8], rax
     mov rax, [rsp + 8]
     mov [frame_instr + rdx * 8], rax
@@ -5705,6 +5734,10 @@ exec:
     inc r15
     jmp .pop_args
 .args_done:
+    ; 这一帧的运算栈从这里起：实参已经弹完，调用者压着的左操作数仍留在下面。
+    mov rcx, [frame_sp]
+    mov rax, [stack_top]
+    mov [frame_stackbase + rcx * 8], rax
     mov rax, [frame_sp]
     mov rax, [frame_slotbase + rax * 8]
     mov r15, rax
@@ -26577,6 +26610,7 @@ frame_pc:      times 12 dq 0
 frame_instr:   times 12 dq 0
 frame_count:   times 12 dq 0
 frame_slotbase: times 12 dq 0
+frame_stackbase: times 12 dq stack_base
 instr_offsets: times 1536 dq 0
 test_arg: dq 1
 ata_buf: dq 0

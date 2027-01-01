@@ -1958,3 +1958,41 @@ KID 的两块砖，以及它们带出的三个洞
     ・node tools/langs.mjs（13 项）与 node tools/audit.mjs：全过。
     ・HMYR 一侧同日换 C：baselib/baselib.c（69 行）、baselib-platform.c（38 行）、
       test/baselib.test.mjs（clang -std=c11；五项全过）；check-langs 28 项全过。
+
+2027-01-01 当前 HIREN 包在 YNOK 上跑通；共享运算栈的栈底修复
+--------------------------------------------------------------------
+
+  HIREN 的 build/myon_vm.hmtn 从当前 lib/myon_vm.hmoca 重编了一次：100 个函数、
+  48,089 字节（盘上原来那份 47,310 是 almanac 之前的旧包）。挂到
+  docs/hiren.hmtn 后，node tools/run.mjs（--seed build/seed.hmyrb --hiren）
+  exit 0：HIREN 行协议（宿主行未识别、探针「你好」寒暄、离线天气带来源、
+  键盘行、Lycoris 入口/准入与四份签名、文件命令十段块）、扇区回收、UTF-8 宿主口、
+  声明同居与五行全过。第二段 340/384 扇区（余 44）未动，预读区最后一份第 1100 号，
+  索引表 28/32。
+
+  这一天也把 boot/stage2.asm 的运算栈修了。量到的现象是「你好」探针的
+  MY_LineAt 返回数字（种类 1）而不是串，只在真实日期是 2027-01-01（月小于 3）
+  时出现；2026-12-28 的天气探针走另一条支路，不显形。
+
+  根因在共享运算栈的栈底。HMYR 字节码给「若 月 < 3 { y = y - 1 }」这种函数体
+  不产出值的分支补一条「弃」，JS 那台的栈弹空了只是 undefined；这里 pop_val
+  原来照减一格，读到帧槽或调用者的左操作数，stack_top 也留低一格。只拿
+  stack_base（432）判空，帧 0 的直调是对的，但被调函数一调就会把调用者压着
+  的左操作数当空栈弹掉。最后是三层一起：
+    ・pop_val 用当前帧的栈底判空（frame_stackbase），空了交回空值、不动
+      stack_top；
+    ・每帧在 .args_done 记下自己的运算栈起点；
+    ・弹实参时 frame_sp 已经是新帧了，所以 .call_notail 先把调用者的栈底抄给
+      新帧，实参弹完后再写新帧的起点。
+  少了第三层，NL_要塔罗 嵌在 NL_处理 的实参中间时，后面那次八参调用只弹了四个
+  实参，host 块也变成 kind 1。判据是 tools/run.mjs 的「HIREN 行协议」。
+
+  另测了 HMYR 自举种子（bootstrap/pack.hmtn，74836 字节）编出的同一份包：
+  同样 48,089 字节，与 JS 编译产物同大小、字节不同。它在 YNOK 上过了
+  host/probe/weather/list/check/write/read/delete/miss/kbd/lycoris entry，
+  停在 lycoris 准入（串口最后一行是 lycoris admit begin）。这一格不算通过，
+  要另查。almanac/ 的五个数据文件（共 939,094 字节）仍未挂上盘，YNOK 仍只挂
+  weather.txt、不联网。
+
+  结果：node tools/run.mjs exit 0（当前 JS 包与旧 47,310 包都验过）；
+  node tools/langs.mjs 13 项全过；node tools/audit.mjs 全过（177 个判据全挂）。
