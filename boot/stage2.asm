@@ -29,17 +29,17 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 352
+stage2_sectors equ 357
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
 ; 索引表能装几条。它要 >= 根目录里的名字数 —— 而那个数随盘上的文件增长，
 ; 所以这一处与 index_buf 的大小、以及 build 那条核对是一组。
-; 少一个的症状是「甲盘条目数与索引不一致」：层三列得出三十一条，而索引在三十条那里
+; 少一个的症状是「甲盘条目数与索引不一致」：层三列得出三十四条，而索引在三十条那里
 ; 截断了 —— 那个诊断是对的，因为截断是这一层自己做的决定。
-; 静态 28 条（weather.txt 进来之后）加运行时 new.txt、guard.txt、guard2.txt 三条 = 31，
-; 留一条余量给以后再加一份盘上文件。
-index_cap      equ 32
+; 静态 30 条（almanac 与 src.hmoca 进来之后）加运行时 new.txt、guard.txt、guard2.txt、
+; out.hmyrb 四条 = 34，留余量给以后再加一份盘上文件。
+index_cap      equ 40
 
 ; 等键的两条时间轴，单位是 TSC 计数而不是毫秒 —— 换算成毫秒要宿主的核频，而这一层
 ; 不知道那个数。实测是：四圈循环走一个计数（rdtsc 跟核频，不跟某个固定晶振），
@@ -1229,6 +1229,8 @@ long_entry:
     call run_base_test
     ; HMYR 自举种子在 YNOK 上的第一格：跑它的 main（默认路径，编译内置程序）。
     call run_hmyr_seed_test
+    ; 第二格：argv 带输出路径与源路径，读 src.hmoca 并写出 out.hmyrb。
+    call run_hmyr_seed_source_test
     ; Myon 的第二步：盘上那个只有三条指令的包，靠内置 write 把一段字打到串口。
     call run_myon_test
     ; Myon 接 HIREN：一行输入 → 一整块应答（同一个包在 VM 里跑真实的 NL 字节码）。
@@ -3264,6 +3266,8 @@ exec:
 .op_argv:
     cmp r14, 0
     jne .builtin_unknown
+    cmp qword [argv_mode], 0
+    jne .op_argv_three
     mov rax, 24                     ; 8 + 16 * 1
     call alloc64
     mov rdx, rax
@@ -3272,6 +3276,25 @@ exec:
     lea rcx, [argv_prog]
     mov [rdx + 16], rcx
     mov rax, 4                      ; 元组
+    call push_val
+    inc rbx
+    jmp .loop
+.op_argv_three:
+    ; 源编译那一趟：pack / out.hmyrb / /src.hmoca。
+    mov rax, 56                     ; 8 + 16 * 3
+    call alloc64
+    mov rdx, rax
+    mov qword [rdx], 3
+    mov qword [rdx + 8], 2
+    lea rcx, [argv_prog]
+    mov [rdx + 16], rcx
+    mov qword [rdx + 24], 2
+    lea rcx, [argv_out]
+    mov [rdx + 32], rcx
+    mov qword [rdx + 40], 2
+    lea rcx, [argv_src]
+    mov [rdx + 48], rcx
+    mov rax, 4
     call push_val
     inc rbx
     jmp .loop
@@ -5234,6 +5257,176 @@ exec:
     inc rbx
     jmp .loop
 
+; write_bytes(路径, 字节)：HMYR 的写文件内置。路径是不带斜杠的根目录名字
+; （可带 ./ 前缀），字节是块堆的元组：顶层元素可以是数（一字节），也可以是
+; 数的元组（一块）。只落一个扇区（≤512 字节）并写回盘 —— 自举种子编出的
+; 小包是 90 字节、1 个块，正好在界内；多块的写盘留给以后。
+.op_write_bytes:
+    cmp r14, 2
+    jne .builtin_unknown
+    call pop_val                    ; 字节（第二参，栈顶）
+    cmp rax, 4
+    jne .wb_bad
+    mov [wb_val], rdx
+    ; 量总字节数
+    mov r9, rdx
+    mov r10, [r9]
+    lea r11, [r9 + 8]
+    xor rcx, rcx
+    xor r8, r8
+.wb_count_loop:
+    cmp rcx, r10
+    jae .wb_count_done
+    mov rax, [r11]
+    cmp rax, 1
+    je .wb_count_one
+    cmp rax, 4
+    jne .wb_bad
+    mov rsi, [r11 + 8]
+    add r8, [rsi]
+    jmp .wb_count_next
+.wb_count_one:
+    inc r8
+.wb_count_next:
+    add r11, 16
+    inc rcx
+    jmp .wb_count_loop
+.wb_count_done:
+    cmp r8, 512
+    ja .wb_bad                    ; 多扇区落盘没做：说清楚，不假装写成
+    mov [wb_total], r8
+    mov rax, r8
+    add rax, 15
+    and rax, -16
+    test rax, rax
+    jnz .wb_alloc
+    mov rax, 16
+.wb_alloc:
+    call alloc64
+    mov [wb_buf], rax
+    ; 拍平：数是一字节，内层元组的每一项是一字节
+    mov r9, [wb_val]
+    mov r10, [r9]
+    lea r11, [r9 + 8]
+    xor rcx, rcx
+    mov rdi, [wb_buf]
+.wb_flat_outer:
+    cmp rcx, r10
+    jae .wb_flat_done
+    mov rax, [r11]
+    cmp rax, 1
+    je .wb_flat_one
+    cmp rax, 4
+    jne .wb_bad
+    mov rsi, [r11 + 8]
+    mov rdx, [rsi]
+    xor r8, r8
+    lea r9, [rsi + 8]
+.wb_flat_inner:
+    cmp r8, rdx
+    jae .wb_flat_next
+    cmp qword [r9], 1
+    jne .wb_bad
+    movq xmm0, [r9 + 8]
+    cvttsd2si rax, xmm0
+    mov [rdi], al
+    inc rdi
+    add r9, 16
+    inc r8
+    jmp .wb_flat_inner
+.wb_flat_one:
+    movq xmm0, [r11 + 8]
+    cvttsd2si rax, xmm0
+    mov [rdi], al
+    inc rdi
+.wb_flat_next:
+    add r11, 16
+    inc rcx
+    jmp .wb_flat_outer
+.wb_flat_done:
+    ; 路径（第一参）
+    call pop_val
+    cmp rax, 2
+    jne .wb_bad
+    mov rsi, rdx
+    movzx rcx, word [rsi]
+    cmp rcx, 200
+    ja .wb_bad
+    ; 跳过 ./ 前缀
+    cmp rcx, 2
+    jb .wb_name_copy
+    cmp word [rsi + 2], 0x002E
+    jne .wb_name_copy
+    cmp word [rsi + 4], 0x002F
+    jne .wb_name_copy
+    add rsi, 4
+    sub rcx, 2
+.wb_name_copy:
+    test rcx, rcx
+    jz .wb_bad
+    lea rdi, [wb_name]
+    xor r8, r8
+.wb_name_loop:
+    cmp r8, rcx
+    jae .wb_name_done
+    mov ax, [rsi + 2 + r8 * 2]
+    cmp ax, 0x002F
+    je .wb_bad                    ; 只写根目录名字，不认路径
+    mov [rdi + r8 * 2], ax
+    inc r8
+    jmp .wb_name_loop
+.wb_name_done:
+    mov word [rdi + r8 * 2], 0
+    mov qword [write_dir], 0
+    mov rdi, wb_name
+    mov rsi, [wb_buf]
+    mov rcx, [wb_total]
+    call fs_write_file
+    test rax, rax
+    jz .wb_fail
+    ; 写回盘：目录页、数据页、超级块，照 save 的路。
+    mov qword [wb_dir_i], 0
+.wb_dir_save:
+    mov r9, [wb_dir_i]
+    mov rdi, [last_dir_sec]
+    add rdi, r9
+    call fs_load
+    mov r9, [wb_dir_i]
+    mov rdi, [last_dir_sec]
+    add rdi, r9
+    call ata_write
+    jc .wb_fail
+    inc qword [wb_dir_i]
+    mov rax, [wb_dir_i]
+    cmp rax, [last_dir_pages]
+    jb .wb_dir_save
+    mov rdi, [last_write_sec]
+    call fs_load
+    mov rdi, [last_write_sec]
+    call ata_write
+    jc .wb_fail
+    mov rdi, 1024
+    call fs_load
+    mov rdi, 1024
+    call ata_write
+    jc .wb_fail
+    mov rax, [wb_total]
+    cvtsi2sd xmm0, rax
+    movq rdx, xmm0
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+.wb_bad:
+.wb_fail:
+    mov rsi, line_wb_fail
+    call puts64
+    xor edx, edx
+    mov rax, 1
+    call push_val
+    inc rbx
+    jmp .loop
+
 .op_slurp:
     ; 一个参数：路径（从 α:/ 之后的部分，UTF-16 码元）。返回那一份文件的内容，成一个串。
     ;
@@ -6456,6 +6649,7 @@ run_hmyr_seed_test:
     push qword [frame_sp]
     mov rsi, line_hmyr_begin
     call puts64
+    mov qword [argv_mode], 0
     mov qword [pkg_base], 0x70000
     mov r12, 0x70000 + 73867
     mov r13, 184
@@ -6471,6 +6665,82 @@ run_hmyr_seed_test:
     call put_num64
     call put_nl64
     mov rsi, line_hmyr_end
+    call puts64
+    pop qword [frame_sp]
+    pop qword [stack_top]
+    pop qword [pkg_base]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; 源编译那一趟：argv 是 pack / out.hmyrb / /src.hmoca，种子读盘上的 src.hmoca
+; （answer 返回 42、main 调用 answer）并写出 out.hmyrb。写出的字节从盘上读回来，
+; 报长度与 FNV-1a；桌面的 JS 编译器给的是 90 字节与 4a62d6f8，判据「种子源编译」
+; 对这两个数。种子换版时入口偏移与指令数要跟着重算。
+run_hmyr_seed_source_test:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push qword [pkg_base]
+    push qword [stack_top]
+    push qword [frame_sp]
+    mov rsi, line_hmyr_src_begin
+    call puts64
+    mov qword [argv_mode], 1
+    mov qword [pkg_base], 0x70000
+    mov r12, 0x70000 + 73867
+    mov r13, 184
+    mov qword [stack_top], stack_base
+    mov qword [frame_sp], 0
+    xor rbx, rbx
+    call exec
+    mov qword [argv_mode], 0
+    mov [hmyr_ret_kind], rax
+    call put_nl64
+    mov rsi, line_hmyr_src_ret
+    call puts64
+    mov rax, [hmyr_ret_kind]
+    call put_num64
+    call put_nl64
+    ; 把 out.hmyrb 从盘上读回来，报字节数和 FNV-1a
+    mov rdi, verify_out_path
+    call fs_open_path
+    test rax, rax
+    jz .src_out_miss
+    mov r12, rbx                    ; 字节数
+    mov rsi, [last_addr]
+    mov r8d, 0x811C9DC5
+    xor rcx, rcx
+.src_fnv:
+    cmp rcx, r12
+    jae .src_fnv_done
+    movzx eax, byte [rsi + rcx]
+    xor r8d, eax
+    imul r8d, r8d, 0x01000193
+    inc rcx
+    jmp .src_fnv
+.src_fnv_done:
+    push r8
+    mov rsi, line_hmyr_src_out
+    call puts64
+    mov rax, r12
+    call put_num64
+    mov al, ' '
+    call putc64
+    pop rax
+    call put_hex64
+    call put_nl64
+    jmp .src_out_done
+.src_out_miss:
+    mov rsi, line_hmyr_src_miss
+    call puts64
+.src_out_done:
+    mov rsi, line_hmyr_src_end
     call puts64
     pop qword [frame_sp]
     pop qword [stack_top]
@@ -27250,6 +27520,7 @@ bi_name_split: dw 0x0073, 0x0070, 0x006C, 0x0069, 0x0074
 bi_name_read_dir: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0064, 0x0069, 0x0072
 bi_name_read_bytes: dw 0x0072, 0x0065, 0x0061, 0x0064, 0x005F, 0x0062, 0x0079, 0x0074, 0x0065, 0x0073
 bi_name_write_text: dw 0x0077, 0x0072, 0x0069, 0x0074, 0x0065, 0x005F, 0x0074, 0x0065, 0x0078, 0x0074
+bi_name_write_bytes: dw 0x0077, 0x0072, 0x0069, 0x0074, 0x0065, 0x005F, 0x0062, 0x0079, 0x0074, 0x0065, 0x0073
 bi_name_delete_file: dw 0x0064, 0x0065, 0x006C, 0x0065, 0x0074, 0x0065, 0x005F, 0x0066, 0x0069, 0x006C, 0x0065
 bi_name_print: dw 0x0070, 0x0072, 0x0069, 0x006E, 0x0074
 bi_name_argv: dw 0x0061, 0x0072, 0x0067, 0x0076
@@ -27373,6 +27644,9 @@ dq exec.op_lookup
     dq bi_name_write_text
     dq exec.op_write_text
     dq 11
+    dq bi_name_write_bytes
+    dq exec.op_write_bytes
+    dq 11
     dq bi_name_delete_file
     dq exec.op_delete_file
     dq 5
@@ -27402,15 +27676,31 @@ dq exec.op_lookup
 char7: dw 1, 0x0037
 chara: dw 1, 0x0061
 argv_prog: dw 4, 0x0070, 0x0061, 0x0063, 0x006B
+argv_out: dw 9, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
+argv_src: dw 10, 0x002F, 0x0073, 0x0072, 0x0063, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+; 源编译那一趟写出的文件读回时用的全路径（α:/out.hmyrb，零码元收尾）。
+verify_out_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
 hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
 pack_kind: dq 0
 pack_val: dq 0
 hmyr_ret_kind: dq 0
+argv_mode: dq 0
+wb_val: dq 0
+wb_total: dq 0
+wb_buf: dq 0
+wb_dir_i: dq 0
+wb_name: times 260 dw 0
 line_unknown_builtin: db "Yunooka: unknown builtin", 13, 10, 0
+line_wb_fail: db "Yunooka: write_bytes failed", 13, 10, 0
 line_hmyr_begin: db "Yunooka: hmyr seed compile begin", 13, 10, 0
 line_hmyr_ret: db "Yunooka: hmyr seed compile ret ", 0
 line_hmyr_end: db "Yunooka: hmyr seed compile end", 13, 10, 0
+line_hmyr_src_begin: db "Yunooka: hmyr seed source begin", 13, 10, 0
+line_hmyr_src_ret: db "Yunooka: hmyr seed source ret ", 0
+line_hmyr_src_out: db "Yunooka: hmyr seed source out ", 0
+line_hmyr_src_miss: db "Yunooka: hmyr seed source out miss", 13, 10, 0
+line_hmyr_src_end: db "Yunooka: hmyr seed source end", 13, 10, 0
 line_isdigit7: db "Yunooka: is_digit('7') -> ", 0
 line_isdigita: db "Yunooka: is_digit('a') -> ", 0
 line_true: db "true", 13, 10, 0

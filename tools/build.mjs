@@ -3073,6 +3073,13 @@ const 黄历 = (() => {
   if (!年表.length) 失败("黄历数据目录里没有 20xx.txt：" + 目录);
   return 年表;
 })();
+// 自举种子在 YNOK 上要编的样本源：answer 返回 42、main 调用 answer。
+// run_hmyr_seed_source_test 把 argv 设成 pack / out.hmyrb / /src.hmoca；
+// 桌面 JS 编译器对这份源交出 90 字节、FNV-1a 4a62d6f8。
+const 自举源 = Buffer.from(
+  "fn answer() -> Int {\n  return 42\n}\nfn main() -> Int {\n  return answer()\n}\n",
+  "utf8",
+);
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -3124,6 +3131,7 @@ const 数据区清单 = [
   // 两个假名的文件。放在字库之前 —— 它要被预读窗口盖住（字库不用），而字库之前的位置
   // 是唯一一个「推后别人、但不推后按块读的那一份」的地方。
   { 名: "kana.txt", 内容: 假名文本, 扇区: 1 },
+  { 名: "src.hmoca", 内容: 自举源, 扇区: 1 },
   // 离线天气数据包（样例 v1）。与 kana.txt 一样放在字库之前，保证在预读窗口里：
   // 探针读它走 file_exists 与 read_text，两条路都从预读区取字节。
   ...(天气包 ? [{ 名: "weather.txt", 内容: 天气包, 扇区: 1 }] : []),
@@ -3244,7 +3252,7 @@ const 根目录 = Buffer.alloc(根目录扇区数 * 512);
 const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hmtn",
   "baselib.bin",
   "eicar.txt", "clean.txt", "rules.txt", "plot.txt", "fake.txt",
-  "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "edit.hmtn", "font.hmft"];
+  "claim.msg", "claim.sig", "admit.sig", "glyphs.hmgd", "kana.txt", "src.hmoca", "edit.hmtn", "font.hmft"];
 // weather.txt 跟在 font.hmft 后面写条目：根目录第二扇区还有余量，
 // 按名字查它要的是「表里有这一条」，与数据区里它排在 kana.txt 之后互不冲突。
 if (天气包) 根序.push("weather.txt");
