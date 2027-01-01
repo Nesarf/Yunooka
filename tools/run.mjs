@@ -256,11 +256,12 @@ if (!有这台) {
     做不了("挂盘失败：" + String(挂.stderr || "").trim().slice(0, 200));
 }
 
-// ---- 二、配置：128 MiB 的机器，串口写进文件 ----
+// ---- 二、配置：512 MiB 的机器，串口写进文件 ----
 // 32 MiB 是 VirtualBox 允许的最小内存，也曾是这台机器的全部：当年只需要把一条指令
 // 走完，内存小反而好，逼着每加一样东西先算清要多少。真实 self 源把这条框顶破了 ——
-// wide.hmoca（4,724 字节）与 lex.hmoca（16,964 字节）都在 30 MiB 的堆墙撞 heap full。
-// 所以机器抬到 128 MiB，alloc64 的墙也一起抬到 120 MiB（stage2 的 0x7800000）。
+// wide.hmoca（4,724 字节）与 lex.hmoca（16,964 字节）都在 30 MiB 的堆墙撞 heap full，
+// chain 树（lex + trees + chain，三份源码）又在 120 MiB 的墙撞 heap full at 0x78009A0。
+// 所以机器抬到 512 MiB，alloc64 的墙也一起抬到 504 MiB（stage2 的 0x1F800000）。
 // 关于双向：查完了，结论与原来的猜测不同。tcpserver 后端下主机连得上，但客人机一个
 // 字节也送不出来 —— 六十秒仍是 running、仍是零字节；摘掉 uart_init 一样，把握手整个
 // 摘掉也一样，连引导扇区那句 boot ok 都出不来。所以问题不在时序，在客人机的串口
@@ -269,7 +270,7 @@ if (!有这台) {
 // 因为它们是客户机代码的约束，而不只是这一个脚本的用法。
 // 文件模式因此不是权宜之计，而是这条通道现在唯一能用的形态：它单向，但可靠。
 for (const 旧 of [串口]) if (fs.existsSync(旧)) fs.unlinkSync(旧);
-vbox(["modifyvm", 机名, "--memory", "128", "--cpus", "1", "--firmware", "bios",
+vbox(["modifyvm", 机名, "--memory", "512", "--cpus", "1", "--firmware", "bios",
   "--boot1", "disk", "--boot2", "none", "--boot3", "none", "--boot4", "none",
   "--audio", "none", "--usb", "off",
   // 网卡：82540EM（Intel E1000）走 MMIO，NAT 不需要额外配置。
@@ -586,9 +587,9 @@ let 送过hiren键 = false;
 // 六十秒。移窗那一条排在 prog 那一串测试的末尾（progtwo 之后），而前三条握手在它前面
 // 就走完了 —— 二十秒不够它跑到，而二十秒之后循环已经退出，送键这一步就永远不会发生。
 // 收手的条件里带着「移窗也跑完了」，所以正常情况下这个上限用不满。
-  // 自举种子在 YNOK 里编一份真实 self 模块（lex.hmoca，16,964 字节）要跑一阵子：
-  // 第一趟给到 360 秒。上一格 paths.hmoca 用 180 秒够，lex 大一档，窗口一起放宽。
-  for (let i = 0; i < 2400; i++) {
+  // 自举种子在 YNOK 里编一棵真实 self 树（chain → lex + trees，三份源码）要跑一阵子：
+  // 第一趟给到 720 秒。上一格单份 lex 用 360 秒，三份的桌面种子时间是 1.9 倍，窗口加倍。
+  for (let i = 0; i < 4800; i++) {
   睡(150);
   // 先把串口读一遍，再判断。这一句的位置是这一格修的那处：以前它在键盘那一段之后，
   // 于是「有没有 key 行」看的永远是上一轮的快照，送键这一步就被重复执行到快照追上为止。
@@ -768,7 +769,7 @@ const 种子意 = {
   "Yunooka: seed unreadable": "第 3 个扇区读不出来",
 };
 console.log("");
-console.log("机器      " + 机名 + "（128 MiB，BIOS 引导，串口写文件）");
+console.log("机器      " + 机名 + "（512 MiB，BIOS 引导，串口写文件）");
 console.log("串口读到  " + (读到 ? JSON.stringify(读到.replace(/\r/g, "\\r").replace(/\n/g, "\\n")) : "(空)"));
 console.log("种子那一行 " + 种子行 + " —— " + (种子意[种子行] || "第三行没出现"));
 // 种子的头是它在 64 位下读出来的东西：版本与函数数。这两样只有真读懂格式才报得出，
@@ -1676,6 +1677,14 @@ const 小时问候 = (h) => {
 };
 const 当前小时 = new Date().getHours();
 const 可接受问候 = [(当前小时 + 23) % 24, 当前小时, (当前小时 + 1) % 24].map(小时问候);
+// 探针块里的黄历日期跟着 RTC 走，跨日就变。2027-01-02 凌晨实测：昨天钉的
+// 「黄历 2027-01-01 农历冬月廿四｜」把 HIREN 行协议判红，而串口里的日期是对的
+// （2027-01-02 农历冬月廿五）。所以只钉当天日期前缀，农历与干支交给
+// 「来源=lunar-javascript 1.8.3」与天气块那条固定的 2026-12-28 各证一半。
+const 今天YMD = (() => {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+})();
 const hiren成 = !有hiren包 || (
   hiren宿主块.includes("意图 未识别")
   && hiren宿主块.includes("人格 kohane/1")
@@ -1686,7 +1695,7 @@ const hiren成 = !有hiren包 || (
   && hiren探针块.includes("命令 greet")
   && 可接受问候.some((g) => hiren探针块.includes(g))
   && hiren天气块.includes("天气 晴，12°C 来源=离线样例 时间=12-28")
-  && hiren探针块.includes("黄历 2027-01-01 农历冬月廿四｜")
+  && hiren探针块.includes("黄历 " + 今天YMD + " 农历")
   && hiren探针块.includes("来源=lunar-javascript 1.8.3")
   && hiren天气块.includes("黄历 2026-12-28 农历冬月二十｜")
   && hiren读块.includes("意图 读文件")
@@ -3399,17 +3408,19 @@ const 种子导入成 = !有真种子 || (种子导入行 !== null
   && 种子导入行[2] === "1"
   && 种子导入行[3] === "676"
   && 种子导入行[4].toLowerCase() === "00000000995241d7");
-// 第四格：真实 self 源码里的一份（lex.hmoca，16,964 字节，无 import、三十一函数）。
-// 盘上挂了 self/lex.hmoca（构建时带 --hmyr-self）就要求 20 个块、9,916 字节、
-// FNV-1a 708b3a09（桌面 JS 编译器同源）；没挂时串口只有 skip。
+// 第四格：真实 self 源码的一棵 import 树（chain.hmoca 引 ./lex.hmoca 与 ./trees.hmoca，
+// 三份、五十七个唯一函数）。盘上挂了 self/chain.hmoca（构建时带 --hmyr-self）就要求
+// 38 个块、19,393 字节、FNV-1a 0154c09b —— 桌面种子（tools/run-bytecode.mjs 跑
+// bootstrap/pack.hmtn）的读数。JS 编译器是 19,230 字节、755a3815：它用 Map 把重复的
+// main 去掉，种子把它也写进函数表（五十八个条目对五十七个）。没挂时串口只有 skip。
 // 十二份一起要越过 30 MB 的堆墙（HMYR 自己的 C 机器要 3.7 GB、四十亿步），
 // 所以这一格只编一份真实模块 —— 这是边界，不是完成。
 const 种子自举行 = /Yunooka: hmyr seed self begin\r?\n([\s\S]*?)Yunooka: hmyr seed self ret (\d+)\r?\nYunooka: hmyr seed self out (\d+) ([0-9A-Fa-f]+)\r?\nYunooka: hmyr seed self end/.exec(读到);
 const 种子真源成 = !有真种子 || 读到.includes("Yunooka: hmyr seed self skip") || (种子自举行 !== null
-  && 种子自举行[1].trim() === "20 个块 → out3.hmyrb"
+  && 种子自举行[1].trim() === "38 个块 → out3.hmyrb"
   && 种子自举行[2] === "1"
-  && 种子自举行[3] === "9916"
-  && 种子自举行[4].toLowerCase() === "00000000708b3a09");
+  && 种子自举行[3] === "19393"
+  && 种子自举行[4].toLowerCase() === "000000000154c09b");
 const 其余成 = 有种子
   ? ata成
     && ata多成
@@ -3615,12 +3626,12 @@ console.log("种子导入编译器  " + (种子导入行
 console.log("种子真源编译器  " + (种子自举行
   ? "begin / " + JSON.stringify(种子自举行[1].trim()) + " / ret " + 种子自举行[2]
     + " / out " + 种子自举行[3] + " " + 种子自举行[4]
-  : (读到.includes("Yunooka: hmyr seed self skip") ? "skip（盘上没有 self/lex.hmoca）" : "(没跑到)"))
+  : (读到.includes("Yunooka: hmyr seed self skip") ? "skip（盘上没有 self/chain.hmoca）" : "(没跑到)"))
   + (种子真源成
     ? (读到.includes("Yunooka: hmyr seed self skip")
       ? "  —— 这一趟没给 --hmyr-self，真实 self 源没上盘"
-      : (有真种子 ? "  —— 种子读真实 self 模块 lex.hmoca（三十一函数）写出 out3.hmyrb，20 块 9,916 字节，盘上读回 FNV-1a 708b3a09" : "  —— 占位种子，这一步跳过"))
-    : "  —— 不对：应当打印「20 个块 → out3.hmyrb」，盘上读回 9,916 字节与 708b3a09"));
+      : (有真种子 ? "  —— 种子读真实 self 树 chain → lex + trees 写出 out3.hmyrb，38 块 19,393 字节，盘上读回 FNV-1a 0154c09b（与桌面种子相同）" : "  —— 占位种子，这一步跳过"))
+    : "  —— 不对：应当打印「38 个块 → out3.hmyrb」，盘上读回 19,393 字节与 0154c09b"));
 const 结构成 = 伪造模式
   // 伪造那一趟只验这一对：FNV-1a 那一层必须是绿的（否则它没造出该造的处境），
   // 而 SHA-256 那一层必须红并且点出名字。别的判据在这一趟会跟着变（首字节改了，
@@ -3764,8 +3775,8 @@ const 存活成 = (() => {
   // 放宽到七十五秒之后够用了，直到信箱升级那一格又加了一个等待窗口，并且**每 4096 轮
   // 要读一次盘**：一个等待从三秒变成四秒左右，八个窗口就是三十多秒。再放二十五秒。
   // 每一次放宽都记在这里，因为「窗口不够」与「那一块坏了」在串口上是同一种样子。
-  // 第二趟也跑同样四格种子测试；真源编译（lex.hmoca）可能耗时，给到 600 秒。
-  for (let i = 0; i < 1200; i++) {
+  // 第二趟也跑同样四格种子测试；真源树编译（chain 三份）可能耗时，给到 1200 秒。
+  for (let i = 0; i < 2400; i++) {
     睡(500);
     try { 又读到 = fs.readFileSync(串口, "utf8"); } catch { }
     // 等到 save 那一段，不只是 persist —— persist 在 run_save_test 之前，而第二趟

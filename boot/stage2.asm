@@ -1252,7 +1252,7 @@ long_entry:
     call run_hmyr_seed_source_test
     ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），两块输出。
     call run_hmyr_seed_import_test
-    ; 第四格：真实 self 源码的一份（lex.hmoca，16,964 字节 → 20 块 9,916 字节）；
+    ; 第四格：真实 self 源码的一棵树（chain.hmoca 引 lex 与 trees，三份 → 38 块 19,393 字节）；
     ; 盘上没有 self 目录（没给 --hmyr-self）时跳过。全量 12 份在 30 MB 的堆墙下放不下，
     ; 那一格留在文档里，不在这里假装。
     call run_hmyr_seed_self_test
@@ -6925,13 +6925,17 @@ run_hmyr_seed_import_test:
     pop rbx
     ret
 
-; 第四格：真实 self 源码的一份。盘上 /self/lex.hmoca 在时，argv_mode=3 给
-; pack / out3.hmyrb / /self/lex.hmoca；lex.hmoca 是十二份自举源之一（16,964 字节、
-; 三十一函数、无 import），种子读它、编出 9,916 字节（20 个块），从盘上读回的
-; FNV-1a 应是 708b3a09 —— 与桌面 JS 编译器对同一份源的读数相同。
+; 第四格：真实 self 源码的一棵 import 树。盘上 /self/chain.hmoca 在时，argv_mode=3 给
+; pack / out3.hmyrb / /self/chain.hmoca；chain.hmoca 引 ./lex.hmoca 与 ./trees.hmoca，三份
+; 源码（12,196 + 16,964 + 1,135 字节）编出三十八个块、19,393 字节，读回的 FNV-1a 应是
+; 0154c09b —— 这是桌面种子（run-bytecode 跑 bootstrap/pack.hmtn）的读数。JS 编译器对
+; 同一棵树是 19,230 字节、755a3815：它用 Map 去重、把 lex.hmoca 里那条被入口覆盖的 main
+; 丢掉，种子把它也写进函数表（五十八个条目对五十七个，读程序时 Map 仍取最后那条 chain
+; 的 main）。所以这一格说的是「与桌面种子逐字节相同」，不是「与 JS 编译器相同」。
+; 盘上没有 self/chain.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
 ; 为什么不是十二份一起：那要越过 30 MB 的堆墙，HMYR 自己的 C 机器也要 3.7 GB 与
 ; 四十亿步。这一格的边界写在这里，不藏。
-; 盘上没有 self/lex.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
+; 盘上没有 self/chain.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
 run_hmyr_seed_self_test:
     push rbx
     push r12
@@ -27256,10 +27260,11 @@ alloc64:
     push rcx
     mov rcx, rdx
     add rcx, rax
-    ; 一百二十兆字节的墙：run.mjs 把机器抬到 128 MiB（顶在 0x8000000），堆从 0x400000
-    ; 起，这里留 8 MiB 余量。三十兆那面墙时 wide.hmoca 与 lex.hmoca 都撞上来 ——
-    ; 撞上的症状是整台机器停住，所以宁可在这里停下来并打出 heap_next，不静默地写坏。
-    cmp rcx, 0x7800000
+    ; 五百零四兆字节的墙：run.mjs 把机器抬到 512 MiB（顶在 0x20000000），堆从 0x400000
+    ; 起，这里留 8 MiB 余量。120 MiB 那面墙时 chain 树（lex + trees + chain，三份源码）
+    ; 撞 heap full at 0x78009A0；三十兆那面墙时 wide 与 lex 也撞过。撞上的症状是整台
+    ; 机器停住，所以宁可在这里停下来并打出 heap_next，不静默地写坏。
+    cmp rcx, 0x1F800000
     jae .heap_full
     mov [heap_next], rcx
     pop rcx
@@ -27960,14 +27965,14 @@ argv_src: dw 10, 0x002F, 0x0073, 0x0072, 0x0063, 0x002E, 0x0068, 0x006D, 0x006F,
 argv_out2: dw 10, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
 argv_src2: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0065, 0x006E, 0x0074, 0x0072, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 argv_out3: dw 10, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
-argv_src3: dw 15, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x006C, 0x0065, 0x0078, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+argv_src3: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0063, 0x0068, 0x0061, 0x0069, 0x006E, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 ; argv_mode - 1 作下标：偶数项是输出路径，奇数项是源路径。
 argv_pairs: dq argv_out, argv_src, argv_out2, argv_src2, argv_out3, argv_src3, 0, 0
 ; 源编译那一趟写出的文件读回时用的全路径（α:/out.hmyrb，零码元收尾）。
 verify_out_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out2_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out3_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
-self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x006C, 0x0065, 0x0078, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
+self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0063, 0x0068, 0x0061, 0x0069, 0x006E, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
 hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
 hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
 pack_kind: dq 0
