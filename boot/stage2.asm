@@ -5112,9 +5112,54 @@ exec:
     mov r15, 2
     jmp .slurp_miss
 .slurp_ok:
-    ; 内容在预读区里：[last_addr] 是起点，r9 是字节数（fs_open_path 交回来的）。
-    ; 编码由文件自己说：FF FE 是 UTF-16LE，EF BB BF 是 UTF-8 BOM，其余按 UTF-8。
+    ; 落在预读区里的文件走原来那条：[last_addr] 就是内容。预读区外的（almanac
+    ; 的月文件这类大文件，落在 1024..1151 之外）用 ATA 分块读进堆里。
+    ; 判据是起始扇区与整份文件都落在 1024..1151 这 128 个预读扇区里。
+    mov rax, r15
+    sub rax, 1024
+    cmp rax, 128
+    jae .slurp_big
+    mov rcx, r9
+    add rcx, 511
+    shr rcx, 9
+    add rax, rcx
+    cmp rax, 128
+    jae .slurp_big
     mov rsi, [last_addr]
+    jmp .slurp_decode
+.slurp_big:
+    mov [slurp_big_sec], r15
+    mov [slurp_big_len], r9
+    mov qword [slurp_big_i], 0
+    mov rax, r9
+    add rax, 15
+    and rax, -16
+    call alloc64
+    mov [slurp_big_raw], rax
+.slurp_big_loop:
+    mov rcx, [slurp_big_i]
+    mov rax, [slurp_big_len]
+    add rax, 511
+    shr rax, 9
+    cmp rcx, rax
+    jae .slurp_big_done
+    mov rdi, [slurp_big_sec]
+    add rdi, rcx
+    mov rsi, [slurp_big_raw]
+    mov rax, rcx
+    shl rax, 9
+    add rsi, rax
+    push rbx
+    call ata_read
+    pop rbx
+    jc .slurp_big_fail
+    inc qword [slurp_big_i]
+    jmp .slurp_big_loop
+.slurp_big_done:
+    mov rsi, [slurp_big_raw]
+    mov r9, [slurp_big_len]
+.slurp_decode:
+    ; 编码由文件自己说：FF FE 是 UTF-16LE，EF BB BF 是 UTF-8 BOM，其余按 UTF-8。
     mov rax, r9
     shl rax, 1
     add rax, 2
@@ -5287,6 +5332,9 @@ exec:
     call push_val
     inc rbx
     jmp .loop
+.slurp_big_fail:
+    mov r15, 2
+    jmp .slurp_miss
 .slurp_too_long:
     mov r15, 1
     jmp .slurp_miss
@@ -26714,6 +26762,10 @@ hiren_save_line: dq 0
 hiren_load_sec: dq 0
 hiren_load_len: dq 0
 hiren_load_i: dq 0
+slurp_big_sec: dq 0
+slurp_big_len: dq 0
+slurp_big_i: dq 0
+slurp_big_raw: dq 0
 concat_out: dq 0
 concat_len: dq 0
 split_src: dq 0

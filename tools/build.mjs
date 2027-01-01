@@ -3042,6 +3042,37 @@ const 天气包 = (() => {
   if (!fs.existsSync(路径)) 失败("HIREN 包在，但找不到离线天气包：" + 路径);
   return fs.readFileSync(路径);
 })();
+// 黄历数据包：HIREN 仓库的 almanac/2026.txt..2030.txt 是整年文件，桌面读整年；
+// 这里按年/月切成 almanac/<年>/<月>.txt 挂上盘。理由：HMYR 的串长是 u16（最多
+// 65535 码元），整年文件有八万多码元读不进；月文件约七千码元，正好放得下。
+// HIREN 的 NL_黄历内容 先找月文件，找不到再退回整年文件，两边读同一份数据。
+const 黄历 = (() => {
+  if (!海伦参) return null;
+  const 目录 = path.join(path.dirname(path.resolve(海伦参)), "..", "almanac");
+  if (!fs.existsSync(目录)) 失败("HIREN 包在，但找不到黄历数据目录：" + 目录);
+  const 年表 = [];
+  for (const 文件名 of fs.readdirSync(目录).sort()) {
+    const m = /^(\d{4})\.txt$/.exec(文件名);
+    if (!m) continue;
+    const 年 = m[1];
+    const 原 = fs.readFileSync(path.join(目录, 文件名), "utf8");
+    const 月表 = new Map();
+    for (const 行 of 原.split(/\r?\n/)) {
+      const mm = /^(\d{2})-\d{2}\|/.exec(行);
+      if (mm) {
+        if (!月表.has(mm[1])) 月表.set(mm[1], []);
+        月表.get(mm[1]).push(行);
+      }
+    }
+    const 月们 = [];
+    for (const [月, 行们] of [...月表.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      月们.push({ 月, 内容: Buffer.from(行们.join("\n") + "\n", "utf8") });
+    }
+    年表.push({ 年, 月们 });
+  }
+  if (!年表.length) 失败("黄历数据目录里没有 20xx.txt：" + 目录);
+  return 年表;
+})();
 const 数据区清单 = [
   { 名: "hello.txt", 内容: 盘上示例, 扇区: 1 },
   { 名: "note.txt", 内容: 子文件, 扇区: 1 },
@@ -3109,11 +3140,18 @@ const 数据区清单 = [
     { 名: "lycorisrec", 内容: 莱科丽斯.记录 },
     { 名: "lycorisrecsig", 内容: 莱科丽斯.记录签 },
   ] : []),
+  // 黄历目录与它的年目录占位：目录扇区要在预读窗口里，所以放在字库之前。
+  ...(黄历 ? [
+    { 名: "almanac", 内容: Buffer.alloc(512), 扇区: 1 },
+    ...黄历.map((x) => ({ 名: "almanacdir-" + x.年, 内容: Buffer.alloc(512), 扇区: 1 })),
+  ] : []),
   // 字库与 hiren 包按块读：客人机不靠预读区，而是自己用 ATA 一块一块读。放最后的好处
   // 是它们长多大都不推别人的扇区号 —— 字库会到十二兆，HIREN 包随 Lycoris 行协议涨到
   // 四十六 KB。固件在 run_myon_hiren_test 里把 hiren 包读进 0x200000。
   { 名: "font.hmft", 内容: 字库文件 },
   ...(海伦字节.length ? [{ 名: "hiren.hmtn", 内容: 海伦字节 }] : []),
+  // 黄历的月文件也是按块读：总约 939 KB，放在最后免得推别人的扇区号。
+  ...(黄历 ? 黄历.flatMap((x) => x.月们.map((m) => ({ 名: "almanac-" + x.年 + "-" + m.月, 内容: m.内容 }))) : []),
 ];
 let 游 = 数据起;
 for (const f of 数据区清单) {
@@ -3163,6 +3201,7 @@ for (const [名, 变量] of [["core.bin", 核心清单起], ["sign.bin", 签名�
 // 所以「预读要盖住它」这件事对它没有意义，而全量十二兆也盖不住。把按块读的名字
 // 放成一张表而不是写一句 if：以后再有第二份大文件，加一个名字就够。
 const 按块读 = new Set(["font.hmft", "hiren.hmtn"]);
+if (黄历) for (const x of 黄历) for (const m of x.月们) 按块读.add("almanac-" + x.年 + "-" + m.月);
 最后一份扇区 = 0;
 {
   let 巡 = 数据起;
@@ -3209,10 +3248,15 @@ const 根序 = ["hello.txt", "docs", "cmd.txt", "repl.txt", "math.txt", "prog.hm
 // weather.txt 跟在 font.hmft 后面写条目：根目录第二扇区还有余量，
 // 按名字查它要的是「表里有这一条」，与数据区里它排在 kana.txt 之后互不冲突。
 if (天气包) 根序.push("weather.txt");
+if (黄历) 根序.push("almanac");
 let 根位 = 0;
 for (const 名 of 根序) {
   if (名 === "docs") {
     根位 = 条目(根目录, 根位, "docs", 1, 子目录号, 0);   // 目录的字节长度没有意义，写 0
+    continue;
+  }
+  if (名 === "almanac") {
+    根位 = 条目(根目录, 根位, "almanac", 1, 取起("almanac"), 0);
     continue;
   }
   根位 = 条目(根目录, 根位, 名, 0, 取起(名), 取长(名));
@@ -3248,6 +3292,24 @@ if (莱科丽斯) {
   子位2 = 写条目(子目录2, 子位2, "library-20261229-v2.sig", 0, 取起("lycorisv2sig"), 莱科丽斯.v2签.length);
   子位2 = 写条目(子目录2, 子位2, "record-20261229.txt", 0, 取起("lycorisrec"), 莱科丽斯.记录.length);
   写条目(子目录2, 子位2, "record-20261229.sig", 0, 取起("lycorisrecsig"), 莱科丽斯.记录签.length);
+}
+
+// 黄历的目录内容：almanac → 2026..2030 → 01.txt..12.txt。目录扇区都在字库之前，
+// 所以落在预读窗口里；要读目录的那几步走 fs_load，读月文件走 ATA（slurp 的预读区
+// 外那一条路）。
+const 黄历目录 = 黄历 ? Buffer.alloc(512) : null;
+const 黄历年目录 = new Map();
+if (黄历) {
+  let 位 = 0;
+  for (const x of 黄历) {
+    位 = 写条目(黄历目录, 位, x.年, 1, 取起("almanacdir-" + x.年), 0);
+    const 年目录 = Buffer.alloc(512);
+    let 位2 = 0;
+    for (const m of x.月们) {
+      位2 = 写条目(年目录, 位2, m.月 + ".txt", 0, 取起("almanac-" + x.年 + "-" + m.月), m.内容.length);
+    }
+    黄历年目录.set(x.年, 年目录);
+  }
 }
 
 console.log("文件系统  超级块第 " + 文件系统起 + " 号扇区，根目录第 " + 根目录号
@@ -3290,6 +3352,10 @@ try {
   // 踩过一次，症状是「三层路径」与「prog size」同时变红：deep.txt 挂在 sub 底下，
   // 目录链断在那一格，而报出来的是两个看不出关系的读数。
   fs.writeSync(fd, 子目录2, 0, 512, 子目录2号 * 512);
+  if (黄历) {
+    fs.writeSync(fd, 黄历目录, 0, 512, 取起("almanac") * 512);
+    for (const x of 黄历) fs.writeSync(fd, 黄历年目录.get(x.年), 0, 512, 取起("almanacdir-" + x.年) * 512);
+  }
 } finally {
   fs.closeSync(fd);
 }
