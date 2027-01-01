@@ -82,7 +82,7 @@ node tools/run.mjs
 ```
 Yunooka: boot ok
 Yunooka: stage2 ok
-Yunooka: seed ok 74594        <- 种子那一条，三选一，不进成败线
+Yunooka: seed ok 74981        <- 种子那一条，三选一，不进成败线
 Yunooka: protected mode ok
 Yunooka: long mode ok
 ```
@@ -90,7 +90,7 @@ Yunooka: long mode ok
 种子有三种结果，单独报：
 
 ```
-Yunooka: seed ok 74594    读完整份种子，前五字节是 HMYRB；数字是种子的真实长度
+Yunooka: seed ok 74981    读完整份种子，前五字节是 HMYRB；数字是种子的真实长度
 Yunooka: seed bad         读到了，但前五字节不是 HMYRB（没给 --seed 时就是这一种）
 Yunooka: seed unreadable  三批里有一批读不出来
 ```
@@ -2289,11 +2289,11 @@ Yunooka: op 5
 长模式下读种子的前九个字节并报出来：
 
 ```
-Yunooka: seed v1 202
+Yunooka: seed v1 203
 ```
 
 那是 `HMYRB`（五个字节）加版本 u16、函数数 u16 —— 格式记在 HMYR 的 `design/C-VM.txt`。
-这一份是版本 1、202 个函数，而用 node 读同一个文件给的也是这两个数，所以这一行是对
+这一份是版本 1、203 个函数，而用 node 读同一个文件给的也是这两个数，所以这一行是对
 「它读懂了格式」的断言，不只是「它读了几个字节」。
 
 **种子没有压缩。** 一开始以为得先写一个解压器才能「解出一点」，查了格式才发现它就是字节码
