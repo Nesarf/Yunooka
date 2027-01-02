@@ -2276,3 +2276,29 @@ KID 的两块砖，以及它们带出的三个洞
   边界不变：十二份全量仍超过 512 MiB（HMYR 的 C 机器要 3.7 GB、四十亿步）；nfc、
   粗 Unicode 表、pack_value 的元组/记录、write_bytes 不认子路径、多页覆盖不回收
   旧扇区照旧。下一格仍可抬 stmt（四份）或补多页覆盖回收。
+
+2027-01-02 续记（十一）：真源升到 stmt 四份（95 块 24,253 字节 08021d9e）
+---------------------------------------------------------------------------
+
+  第四格的真源从 chain.hmoca（三份）换成 stmt.hmoca：stmt 引 ./chain.hmoca，chain 再引
+  ./lex.hmoca 与 ./trees.hmoca，四份源码 16,964 + 1,135 + 12,196 + 7,409 = 37,704 字节、
+  六十六个唯一函数。桌面种子（tools/run-bytecode.mjs 跑 bootstrap/pack.hmtn）与新种子
+  对它给出 95 个块、24,253 字节、FNV 08021d9e（1937 毫秒）；JS 编译器同读数。
+
+  stage2.asm：self_probe_path 与 argv_src3 都从 /self/chain.hmoca 改成 /self/stmt.hmoca
+  （16 个码元，比原来短 2 个）；第四格注释与跳过文案跟着改。判据（tools/run.mjs）
+  「种子真源编译器」改成 95 个块、24,253 字节、0000000008021d9e；成功与失败文案同改。
+  种子本身没有变（仍是 73058、199 个函数）。
+
+  第一次试跑红在真源：串口给出 19230 755A3815 —— 改了存在探针那条路径，却漏了
+  argv_src3 那条喂给种子的入口路径（mode 3 的源路径另有常量），种子还在编 chain。
+  补齐 argv_src3 后重 build，再跑 exit 0。第二次（正确的）实测：build exit 0，种子 73058
+  写进第二段偏移 169592、实到 169596、余 27012（probe 路径短 2 字节与对齐让第二段
+  少 8 字节）；run exit 0、856.5 秒（串口 seed ok 73058、seed v1 199；hmyr seed self
+  out 24253 0000000008021D9E；95 个块 → out3.hmyrb；求值 256；HIREN 行协议、声明同居、
+  此电脑 甲 34 乙 2、验签 3 组、基础退、HIREN删落盘、五行全过；其余判据全过）。
+  512 MiB 的墙没有再抬，四份的 stmt 树在这台机器上过。audit 181 条、langs 13 passed。
+
+  边界不变：十二份全量仍超过 512 MiB（HMYR 的 C 机器要 3.7 GB、四十亿步）；nfc、
+  粗 Unicode 表、pack_value 的元组/记录、write_bytes 不认子路径、多页覆盖不回收
+  旧扇区照旧。下一格可试 body 五份，或补多页覆盖回收。
