@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 333
+stage2_sectors equ 334
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -1252,7 +1252,7 @@ long_entry:
     call run_hmyr_seed_source_test
     ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），三块输出。
     call run_hmyr_seed_import_test
-    ; 第四格：真实 self 源码的一棵树（body 引 stmt，stmt 引 chain，chain 引 lex 与 trees，五份 → 143 块 36,575 字节）；
+    ; 第四格：真实 self 源码的一棵树（compile 引 lex/body/f64/compile-number/compile-builtins，f64 再引 wide，十份 → 244 块 62,365 字节）；
     ; 盘上没有 self 目录（没给 --hmyr-self）时跳过。全量 12 份在 30 MB 的堆墙下放不下，
     ; 那一格留在文档里，不在这里假装。
     call run_hmyr_seed_self_test
@@ -3159,12 +3159,100 @@ exec:
     inc rbx
     jmp .loop
 
-; len：一个参数，返回串或元组的长度。
+; 数组：一个参数（元组），把它的元素拷成可变数组（种类 5）。布局与元组一样 ——
+; 首 qword 长度、然后每项 16 字节（种类与值）—— 于是 索引 与 len 只要多认一种 5。
+; HMYR 的 数组() 交回的是一份新拷贝，这里也一样；它不共享参数元组。
+.op_array:
+    cmp r14, 1
+    jne .builtin_unknown
+    call pop_val
+    cmp rax, 4
+    jne .array_bad
+    mov rax, [rdx]
+    mov [array_len], rax
+    push rdx
+    shl rax, 4
+    add rax, 8
+    call alloc64
+    pop rsi
+    mov rdi, rax
+    mov rcx, [array_len]
+    shl rcx, 1
+    inc rcx
+    rep movsq
+    mov rdx, rax
+    mov rax, 5
+    call push_val
+    inc rbx
+    jmp .loop
+.array_bad:
+    mov rsi, line_array_bad
+    call puts64
+    call put_nl64
+    cli
+.array_bad_hang:
+    hlt
+    jmp .array_bad_hang
+
+; 设：三个参数（数组、下标、新值），就地改那一格并把数组本身交回来。
+; 处理者叫 arrset，因为 .op_set 已经是指令「设」（局部槽赋值）。
+.op_arrset:
+    cmp r14, 3
+    jne .builtin_unknown
+    call pop_val
+    mov [set_kind], rax
+    mov [set_val], rdx
+    call pop_val
+    mov rax, rdx
+    call f64_to_int
+    mov [set_idx], rax
+    call pop_val
+    cmp rax, 5
+    jne .set_bad
+    mov [set_arr], rdx
+    mov rcx, [set_idx]
+    test rcx, rcx
+    js .set_range
+    cmp rcx, [rdx]
+    jae .set_range
+    mov r8, rcx
+    shl r8, 4
+    mov rax, [set_kind]
+    mov [rdx + r8 + 8], rax
+    mov rax, [set_val]
+    mov [rdx + r8 + 16], rax
+    mov rax, 5
+    mov rdx, [set_arr]
+    call push_val
+    inc rbx
+    jmp .loop
+.set_bad:
+    mov rsi, line_set_bad
+    call puts64
+    call put_nl64
+    cli
+.set_bad_hang:
+    hlt
+    jmp .set_bad_hang
+.set_range:
+    mov rsi, line_set_range
+    call puts64
+    mov rax, [set_idx]
+    call put_num64
+    call put_nl64
+    cli
+.set_range_hang:
+    hlt
+    jmp .set_range_hang
+
+; len：一个参数，返回串、元组或数组的长度。
 .op_len:
     cmp r14, 1
     jne .builtin_unknown
     call pop_val
-    cmp rax, 4                      ; 元组：长度是块头的 qword
+    cmp rax, 4                      ; 元组或数组：长度是块头的 qword
+    je .len_tuple
+    cmp rax, 5
     je .len_tuple
     movzx eax, word [rdx]           ; 串的值是指针，长度在它指的地方
     jmp .len_push
@@ -6664,8 +6752,10 @@ mov rax, [rsp + 0]
 .op_index:
     call pop_val                    ; 下标
     mov r14, rdx
-    call pop_val                    ; 目标：串或元组
+    call pop_val                    ; 目标：串、元组或数组
     cmp rax, 4
+    je .index_tuple
+    cmp rax, 5
     je .index_tuple
     push rdx                        ; 串指针：f64_to_int 会用掉 rdx
     mov rax, r14
@@ -6937,13 +7027,15 @@ run_hmyr_seed_import_test:
     pop rbx
     ret
 
-; 第四格：真实 self 源码的一棵 import 树。盘上 /self/body.hmoca 在时，argv_mode=3 给
-; pack / out3.hmyrb / /self/body.hmoca；body.hmoca 引 ./stmt.hmoca，stmt 引 ./chain.hmoca，
-; chain 再引 ./lex.hmoca 与 ./trees.hmoca，五份源码（16,964 + 1,135 + 12,196 + 7,409 +
-; 25,434 = 63,138 字节）编出一百四十三个块、36,575 字节，读回的 FNV-1a 应是 a2b2f91c ——
-; 桌面种子（run-bytecode 跑 bootstrap/pack.hmtn）与 JS 编译器对同一棵树都是这个读数
-; （九十七个函数条目；种子去重后不再保留 lex.hmoca 里被入口覆盖的 main）。
-; 盘上没有 self/body.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
+; 第四格：真实 self 源码的一棵 import 树。盘上 /self/compile.hmoca 在时，argv_mode=3 给
+; pack / out3.hmyrb / /self/compile.hmoca；compile.hmoca 引 ./lex.hmoca、./body.hmoca、
+; ./f64.hmoca、./compile-number.hmoca、./compile-builtins.hmoca，body 再引 ./stmt.hmoca、
+; ./chain.hmoca 与 ./trees.hmoca，f64 再引 ./wide.hmoca，十份源码（16,964 + 1,135 + 12,196 +
+; 7,409 + 25,434 + 12,226 + 4,611 + 4,820 + 33,383 + 8,632 = 126,810 字节）编出二百四十四个块、
+; 62,365 字节，
+; 读回的 FNV-1a 应是 b5ba507f —— 桌面种子（run-bytecode 跑 bootstrap/pack.hmtn）与
+; JS 编译器对同一棵树都是这个读数（一百六十个函数条目；种子去重后不再保留 lex.hmoca 里
+; 被入口覆盖的 main）。盘上没有 self/compile.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
 ; 为什么不是十二份一起：那要越过 30 MB 的堆墙，HMYR 自己的 C 机器也要 3.7 GB 与
 ; 四十亿步。这一格的边界写在这里，不藏。
 run_hmyr_seed_self_test:
@@ -27351,7 +27443,7 @@ alloc64:
     add rcx, rax
     ; 五百零四兆字节的墙：run.mjs 把机器抬到 512 MiB（顶在 0x20000000），堆从 0x400000
     ; 起，这里留 8 MiB 余量。120 MiB 那面墙时 chain 树（lex + trees + chain，三份源码；
-    ; 2027-01-02 真源升到 body 五份之前）
+    ; 2027-01-02 真源升到 compile 十份之前）
     ; 撞 heap full at 0x78009A0；三十兆那面墙时 wide 与 lex 也撞过。撞上的症状是整台
     ; 机器停住，所以宁可在这里停下来并打出 heap_next，不静默地写坏。
     cmp rcx, 0x1F800000
@@ -27684,6 +27776,11 @@ split_seglen: dq 0
 split_ch: dq 0
 tcat_out: dq 0
 tcat_len: dq 0
+array_len: dq 0
+set_kind: dq 0
+set_val: dq 0
+set_idx: dq 0
+set_arr: dq 0
 save_as_len: dq 0
 save_chars: dq 0
 alloc_from_free: dq 0
@@ -27904,6 +28001,8 @@ bi_name_nfc: dw 0x006E, 0x0066, 0x0063
 bi_name_is_letter: dw 0x0069, 0x0073, 0x005F, 0x006C, 0x0065, 0x0074, 0x0074, 0x0065, 0x0072
 bi_name_is_mark: dw 0x0069, 0x0073, 0x005F, 0x006D, 0x0061, 0x0072, 0x006B
 bi_name_pack_value: dw 0x0070, 0x0061, 0x0063, 0x006B, 0x005F, 0x0076, 0x0061, 0x006C, 0x0075, 0x0065
+bi_name_array: dw 0x6570, 0x7EC4
+bi_name_arrset: dw 0x8BBE
 builtin_table:
     dq 3
     dq bi_name_len
@@ -28043,6 +28142,12 @@ dq exec.op_lookup
     dq 10
     dq bi_name_pack_value
     dq exec.op_pack
+    dq 2
+    dq bi_name_array
+    dq exec.op_array
+    dq 1
+    dq bi_name_arrset
+    dq exec.op_arrset
     dq 0
     dq 0
     dq 0
@@ -28057,14 +28162,14 @@ argv_src: dw 10, 0x002F, 0x0073, 0x0072, 0x0063, 0x002E, 0x0068, 0x006D, 0x006F,
 argv_out2: dw 10, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
 argv_src2: dw 17, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0065, 0x006E, 0x0074, 0x0072, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 argv_out3: dw 10, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062
-argv_src3: dw 16, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0062, 0x006F, 0x0064, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
+argv_src3: dw 19, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0063, 0x006F, 0x006D, 0x0070, 0x0069, 0x006C, 0x0065, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061
 ; argv_mode - 1 作下标：偶数项是输出路径，奇数项是源路径。
 argv_pairs: dq argv_out, argv_src, argv_out2, argv_src2, argv_out3, argv_src3, 0, 0
 ; 源编译那一趟写出的文件读回时用的全路径（α:/out.hmyrb，零码元收尾）。
 verify_out_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out2_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0032, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
 verify_out3_path: dw 0x03B1, 0x003A, 0x002F, 0x006F, 0x0075, 0x0074, 0x0033, 0x002E, 0x0068, 0x006D, 0x0079, 0x0072, 0x0062, 0
-self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0062, 0x006F, 0x0064, 0x0079, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
+self_probe_path: dw 0x03B1, 0x003A, 0x002F, 0x0073, 0x0065, 0x006C, 0x0066, 0x002F, 0x0063, 0x006F, 0x006D, 0x0070, 0x0069, 0x006C, 0x0065, 0x002E, 0x0068, 0x006D, 0x006F, 0x0063, 0x0061, 0
 hmyr_letter_ranges: dw 0x0041, 0x005A, 0x0061, 0x007A, 0x00C0, 0x02AF, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x3040, 0x30FF, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7AF, 0xFFFF, 0xFFFF
 hmyr_mark_ranges: dw 0x0300, 0x036F, 0x0483, 0x0489, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F, 0xFFFF, 0xFFFF
 pack_kind: dq 0
@@ -28087,6 +28192,9 @@ vf_i: dq 0
 vf_buf: dq 0
 vf_hash: dq 0
 line_unknown_builtin: db "Yunooka: unknown builtin", 13, 10, 0
+line_array_bad: db "Yunooka: array wants a tuple", 13, 10, 0
+line_set_bad: db "Yunooka: set wants an array", 13, 10, 0
+line_set_range: db "Yunooka: set out of range ", 0
 line_wb_fail: db "Yunooka: write_bytes failed", 13, 10, 0
 line_hmyr_begin: db "Yunooka: hmyr seed compile begin", 13, 10, 0
 line_hmyr_ret: db "Yunooka: hmyr seed compile ret ", 0

@@ -1833,12 +1833,13 @@ argv 只有程序自己一项，于是编译内置的 `fn main() -> Int { return
 「种子源编译器」是 `pack / out.hmyrb / /src.hmoca` 读盘根 `src.hmoca`（`answer` 返回 42、
 `main` 调用 `answer`，74 字节），写出 90 字节、盘上读回 FNV-1a `4a62d6f8`；「种子导入
 编译器」是 `entry.hmoca` 引 `./helper.hmoca`（20 个函数）、编 21 个函数写 3 块 676 字节、
-读回 `995241d7`；「种子真源编译器」是 `--hmyr-self` 挂进来的 `body.hmoca`（25,434
-字节，引 `./stmt.hmoca`；stmt 引 `./chain.hmoca`，chain 再引 `./lex.hmoca` 与
-`./trees.hmoca`，五份源码、九十七个唯一函数），写 143 块 36,575 字节、读回
-`a2b2f91c`。四格都与桌面 JS 编译器同读数；真源那一格也与桌面种子
+读回 `995241d7`；「种子真源编译器」是 `--hmyr-self` 挂进来的 `compile.hmoca`（33,383
+字节，引 `./lex.hmoca`、`./body.hmoca`、`./f64.hmoca`、`./compile-number.hmoca` 与
+`./compile-builtins.hmoca`；body 引 `./stmt.hmoca`、`./chain.hmoca` 与 `./trees.hmoca`，
+f64 再引 `./wide.hmoca`，十份源码、一百六十个唯一函数、共 126,810 字节），写 244 块
+62,365 字节、读回 `b5ba507f`。四格都与桌面 JS 编译器同读数；真源那一格也与桌面种子
 （`tools/run-bytecode.mjs` 跑 `bootstrap/pack.hmtn`）同读数 —— 种子去重后函数表是
-九十七个条目，与 JS 编译器的「合并程序」一致。
+一百六十个条目，与 JS 编译器的「合并程序」一致。
 
 支撑这几格的是四件事。写：`write_bytes` 的上限从 512 抬到 262144 字节，`fs_write_file`
 支持多页（页数 `ceil(len/512)` 至少一页；多页从尾部连续取、检查 `tail_free`、空闲数减
@@ -1858,24 +1859,27 @@ argv 只有程序自己一项，于是编译内置的 `fn main() -> Int { return
 
 盘根 `self/` 目录由 build.mjs 写入：`helper.hmoca`、`entry.hmoca`，加 `--hmyr-self <dir>`
 挂进来的十二份 self 源码（共 14 条，一页装得下）；不传 `--hmyr-self` 时真源那一格只打
-一行 skip 并按过。build 实测：第二段 333 扇区（上限 384，余 51 扇区）、实到 170124 字节、
-余 26484，种子 73058 字节写进偏移 170120，种子从第 342 个扇区起，预读最后一份第 1111
-号，索引表 40 条 / 静态 31 个名字；run exit 0（1128.1 秒，其余判据全过）。
+一行 skip 并按过。build 实测：第二段 334 扇区（上限 384，余 50 扇区）、实到 170652 字节、
+余 25956，种子 73058 字节写进偏移 170648，种子从第 343 个扇区起，预读最后一份第 1111
+号，索引表 40 条 / 静态 31 个名字；run exit 0（2025.3 秒，其余判据全过）。
 
 诚实边界：机器从 32 MiB 一路抬到 512 MiB，每一档都是被真源撞出来的。32 MiB 时
 `alloc64` 的 30 MiB 墙（`0x1E00000`）先在 wide.hmoca（heap full at `0x1E00140`）与
 lex.hmoca（`0x1E00050`）撞；抬到 128 MiB（墙 `0x7800000`）后 lex 过、chain 树又在
 `0x78009A0` 撞；机器抬到 512 MiB（墙 `0x1F800000`，留 8 MiB）后 chain 过；真源再升到
-stmt 四份（37,704 字节）与 body 五份（63,138 字节）也在同一面墙下过（95 块 / 24,253
-字节 / 08021d9e 与 143 块 / 36,575 字节 / a2b2f91c）。十二份
+stmt 四份（37,704 字节）、body 五份（63,138 字节）与 compile 十份（126,810 字节）也在
+同一面墙下过（95 块 / 24,253 字节 / 08021d9e、143 块 / 36,575 字节 / a2b2f91c 与
+244 块 / 62,365 字节 / b5ba507f）。YNOK 上 compile 那一格编了约两分钟。十二份
 全量仍超过 512 MiB：HMYR 自己的 C 机器重建种子那一段要 3.7 GB、四十亿步
 （`test/bootstrap-seed.test.mjs` 的 `HMYR_HEAVY` 段），十二份更大。所以这一格只编
-无 import 的模块与一棵五份的 import 树（body），全量要等 GC 或更大的机器。桌面 JS 的
+无 import 的模块与一棵十份的 import 树（compile），全量要等 GC 或更大的机器。桌面 JS 的
 字节码 VM（`tools/run-bytecode.mjs` 跑 `bootstrap/pack.hmtn`）编 paths / wide / lex /
-chain / stmt / body 分别 566 / 670 / 946 / 1420 / 1937 / 2661 毫秒；body 那份 36,575
-字节、a2b2f91c 与本机逐字节相同。`nfc` 还没做
-真正的归一化；`is_letter`/`is_mark` 是粗范围表；`pack_value` 的元组与记录、`数组`/
-`设` 还没有；`write_bytes` 只认根目录名（多页覆盖与删除会回收全部旧页）；`exec`
+chain / stmt / body / compile 分别 566 / 670 / 946 / 1420 / 1937 / 2661 / 5047 毫秒；
+body 那份 36,575 字节、a2b2f91c 与 compile 那棵 244 块、62,365 字节、b5ba507f 都与本机
+逐字节相同。`数组` 与 `设` 已实现（种类 5 的可变数组：`数组(元组)` 拷一份、`设(数组,
+下标, 值)` 就地改并交回数组、`索引` 与 `len` 认它）；`nfc` 还没做
+真正的归一化；`is_letter`/`is_mark` 是粗范围表；`pack_value` 的元组与记录还没做；
+`write_bytes` 只认根目录名（多页覆盖与删除会回收全部旧页）；`exec`
 里的 `exec_steps` 计数（每 16M 步一行，`exec_trace` 默认 0）只在调试时开。main 的
 偏移 9797 与指令数 203 绑在这个 73058 字节的种子上，种子换版要重算。
 
