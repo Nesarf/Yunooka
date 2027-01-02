@@ -2302,3 +2302,28 @@ KID 的两块砖，以及它们带出的三个洞
   边界不变：十二份全量仍超过 512 MiB（HMYR 的 C 机器要 3.7 GB、四十亿步）；nfc、
   粗 Unicode 表、pack_value 的元组/记录、write_bytes 不认子路径、多页覆盖不回收
   旧扇区照旧。下一格可试 body 五份，或补多页覆盖回收。
+
+2027-01-02 续记（十二）：真源升到 body 五份（143 块 36,575 字节 a2b2f91c）
+---------------------------------------------------------------------------
+
+  第四格的真源从 stmt.hmoca（四份）换成 body.hmoca（body 引 ./stmt.hmoca，stmt 引
+  ./chain.hmoca，chain 再引 ./lex.hmoca 与 ./trees.hmoca；五份源码 16,964 + 1,135 +
+  12,196 + 7,409 + 25,434 = 63,138 字节、九十七个唯一函数）。桌面种子与 JS 编译器对
+  它给出 143 个块、36,575 字节、FNV a2b2f91c（桌面 2661 毫秒）。
+
+  stage2.asm：self_probe_path 与 argv_src3 改成 /self/body.hmoca（同 16 个码元，第二段
+  长度不变）；第四格注释、跳过文案跟着改。run.mjs 的「种子真源编译器」判据改成 143 个
+  块、36,575 字节、00000000a2b2f91c。等待窗口按桌面时间放宽：第一趟 4800 → 6400 轮
+  （720 → 960 秒；stmt 四份桌面 1.9 秒约 530 秒，body 五份 2.7 秒按比例约 730 秒），
+  第二趟 2400 → 3200 轮（1200 → 1600 秒）。
+
+  实测（build 带 --seed build/seed.hmyrb --hiren 'D:\Hiou Rengo\build\myon_vm.hmtn'
+  --hmyr-self 'D:\himeyuri\self'）：build exit 0（种子 73058 写进偏移 169592、第二段
+  332 扇区、实到 169596、余 27012）；run exit 0、1122.7 秒（串口 seed ok 73058、
+  seed v1 199；hmyr seed self out 36575 00000000A2B2F91C；143 个块 → out3.hmyrb；
+  求值 256；HIREN 行协议、声明同居、此电脑 甲 34 乙 2、验签 3 组、基础退、HIREN删落盘、
+  五行全过；其余判据全过）。512 MiB 的墙没有再抬。audit 181 条、langs 13 passed。
+
+  边界不变：十二份全量仍超过 512 MiB（HMYR 的 C 机器要 3.7 GB、四十亿步）；nfc、
+  粗 Unicode 表、pack_value 的元组/记录、write_bytes 不认子路径、多页覆盖不回收
+  旧扇区照旧。下一格可试 compile 六份，或补多页覆盖回收。

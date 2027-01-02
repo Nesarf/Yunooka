@@ -588,9 +588,10 @@ let 送过hiren键 = false;
 // 六十秒。移窗那一条排在 prog 那一串测试的末尾（progtwo 之后），而前三条握手在它前面
 // 就走完了 —— 二十秒不够它跑到，而二十秒之后循环已经退出，送键这一步就永远不会发生。
 // 收手的条件里带着「移窗也跑完了」，所以正常情况下这个上限用不满。
-  // 自举种子在 YNOK 里编一棵真实 self 树（stmt → chain → lex + trees，四份源码）要跑一阵子：
-  // 第一趟给到 720 秒。上一格单份 lex 用 360 秒，三份的桌面种子时间是 1.9 秒，窗口加倍。
-  for (let i = 0; i < 4800; i++) {
+  // 自举种子在 YNOK 里编一棵真实 self 树（body → stmt → chain → lex + trees，五份源码）要跑一阵子：
+  // 第一趟给到 960 秒。stmt 四份那格桌面 1.9 秒约 530 秒，body 五份桌面 2.7 秒、按比例约
+  // 730 秒，窗口从 720 秒抬到 960 秒。
+  for (let i = 0; i < 6400; i++) {
   睡(150);
   // 先把串口读一遍，再判断。这一句的位置是这一格修的那处：以前它在键盘那一段之后，
   // 于是「有没有 key 行」看的永远是上一轮的快照，送键这一步就被重复执行到快照追上为止。
@@ -3410,19 +3411,19 @@ const 种子导入成 = !有真种子 || (种子导入行 !== null
   && 种子导入行[2] === "1"
   && 种子导入行[3] === "676"
   && 种子导入行[4].toLowerCase() === "00000000995241d7");
-// 第四格：真实 self 源码的一棵 import 树（stmt.hmoca 引 ./chain.hmoca，chain 再引
-// ./lex.hmoca 与 ./trees.hmoca，四份、六十六个唯一函数）。盘上挂了 self/stmt.hmoca
-// （构建时带 --hmyr-self）就要求 95 个块、24,253 字节、FNV-1a 08021d9e —— 桌面种子
-// （tools/run-bytecode.mjs 跑 bootstrap/pack.hmtn）与 JS 编译器对同一棵树都是这个
-// 读数（六十六个函数条目；种子去重后不再保留 lex 那条被入口覆盖的 main）。没挂时
-// 串口只有 skip。十二份一起要越过 30 MB 的堆墙（HMYR 自己的 C 机器要 3.7 GB、
+// 第四格：真实 self 源码的一棵 import 树（body.hmoca 引 ./stmt.hmoca，stmt 引 ./chain.hmoca，
+// chain 再引 ./lex.hmoca 与 ./trees.hmoca，五份、九十七个唯一函数）。盘上挂了
+// self/body.hmoca（构建时带 --hmyr-self）就要求 143 个块、36,575 字节、FNV-1a a2b2f91c
+// —— 桌面种子（tools/run-bytecode.mjs 跑 bootstrap/pack.hmtn）与 JS 编译器对同一棵树
+// 都是这个读数（九十七个函数条目；种子去重后不再保留 lex 那条被入口覆盖的 main）。
+// 没挂时串口只有 skip。十二份一起要越过 30 MB 的堆墙（HMYR 自己的 C 机器要 3.7 GB、
 // 四十亿步），所以这一格只编一份真实模块 —— 这是边界，不是完成。
 const 种子自举行 = /Yunooka: hmyr seed self begin\r?\n([\s\S]*?)Yunooka: hmyr seed self ret (\d+)\r?\nYunooka: hmyr seed self out (\d+) ([0-9A-Fa-f]+)\r?\nYunooka: hmyr seed self end/.exec(读到);
 const 种子真源成 = !有真种子 || 读到.includes("Yunooka: hmyr seed self skip") || (种子自举行 !== null
-  && 种子自举行[1].trim() === "95 个块 → out3.hmyrb"
+  && 种子自举行[1].trim() === "143 个块 → out3.hmyrb"
   && 种子自举行[2] === "1"
-  && 种子自举行[3] === "24253"
-  && 种子自举行[4].toLowerCase() === "0000000008021d9e");
+  && 种子自举行[3] === "36575"
+  && 种子自举行[4].toLowerCase() === "00000000a2b2f91c");
 const 其余成 = 有种子
   ? ata成
     && ata多成
@@ -3628,12 +3629,12 @@ console.log("种子导入编译器  " + (种子导入行
 console.log("种子真源编译器  " + (种子自举行
   ? "begin / " + JSON.stringify(种子自举行[1].trim()) + " / ret " + 种子自举行[2]
     + " / out " + 种子自举行[3] + " " + 种子自举行[4]
-  : (读到.includes("Yunooka: hmyr seed self skip") ? "skip（盘上没有 self/stmt.hmoca）" : "(没跑到)"))
+  : (读到.includes("Yunooka: hmyr seed self skip") ? "skip（盘上没有 self/body.hmoca）" : "(没跑到)"))
   + (种子真源成
     ? (读到.includes("Yunooka: hmyr seed self skip")
       ? "  —— 这一趟没给 --hmyr-self，真实 self 源没上盘"
-      : (有真种子 ? "  —— 种子读真实 self 树 stmt → chain → lex + trees 写出 out3.hmyrb，95 块 24,253 字节，盘上读回 FNV-1a 08021d9e（与桌面种子、JS 编译器相同）" : "  —— 占位种子，这一步跳过"))
-    : "  —— 不对：应当打印「95 个块 → out3.hmyrb」，盘上读回 24,253 字节与 08021d9e"));
+      : (有真种子 ? "  —— 种子读真实 self 树 body → stmt → chain → lex + trees 写出 out3.hmyrb，143 块 36,575 字节，盘上读回 FNV-1a a2b2f91c（与桌面种子、JS 编译器相同）" : "  —— 占位种子，这一步跳过"))
+    : "  —— 不对：应当打印「143 个块 → out3.hmyrb」，盘上读回 36,575 字节与 a2b2f91c"));
 const 结构成 = 伪造模式
   // 伪造那一趟只验这一对：FNV-1a 那一层必须是绿的（否则它没造出该造的处境），
   // 而 SHA-256 那一层必须红并且点出名字。别的判据在这一趟会跟着变（首字节改了，
@@ -3777,8 +3778,8 @@ const 存活成 = (() => {
   // 放宽到七十五秒之后够用了，直到信箱升级那一格又加了一个等待窗口，并且**每 4096 轮
   // 要读一次盘**：一个等待从三秒变成四秒左右，八个窗口就是三十多秒。再放二十五秒。
   // 每一次放宽都记在这里，因为「窗口不够」与「那一块坏了」在串口上是同一种样子。
-  // 第二趟也跑同样四格种子测试；真源树编译（stmt 四份）可能耗时，给到 1200 秒。
-  for (let i = 0; i < 2400; i++) {
+  // 第二趟也跑同样四格种子测试；真源树编译（body 五份）可能耗时，给到 1600 秒。
+  for (let i = 0; i < 3200; i++) {
     睡(500);
     try { 又读到 = fs.readFileSync(串口, "utf8"); } catch { }
     // 等到 save 那一段，不只是 persist —— persist 在 run_save_test 之前，而第二趟
