@@ -167,8 +167,8 @@ stage2_go:
     jc .seed_fail
 
     ; 第三批铺在 0x80000 起，紧接前两批：头一批 0x70000 铺 64 扇区到 0x78000，
-    ; 第二批 0x78000 再铺 64 扇区到 0x80000，这一批 19 扇区铺到 0x82600 —— 合起来
-    ; 147 个扇区，正好是 74981 字节向上取整的结果。
+    ; 第二批 0x78000 再铺 64 扇区到 0x80000，这一批 15 扇区铺到 0x81E00 —— 合起来
+    ; 143 个扇区，正好是 73058 字节向上取整的结果。
     ;
     ; 这一段注释原来写的是「目标是 0x30000、18 个扇区铺到 0x32400、主体上限 0x30000」，
     ; 那是种子还在 0x20000、主体上限还是 128 扇区时的账。把种子搬到 0x70000 的时候，
@@ -181,7 +181,7 @@ stage2_go:
     mov dword [dap_lba], seed_lba + 128
     mov word [dap_off], 0x0000
     mov word [dap_seg], 0x8000
-    mov word [dap_count], 19
+    mov word [dap_count], 15
     call read_batch
     jc .seed_fail
 
@@ -1250,9 +1250,9 @@ long_entry:
     call run_hmyr_seed_test
     ; 第二格：argv 带输出路径与源路径，读 src.hmoca 并写出 out.hmyrb。
     call run_hmyr_seed_source_test
-    ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），两块输出。
+    ; 第三格：带 import 的源（docs/self/entry.hmoca → helper.hmoca），三块输出。
     call run_hmyr_seed_import_test
-    ; 第四格：真实 self 源码的一棵树（chain.hmoca 引 lex 与 trees，三份 → 38 块 19,393 字节）；
+    ; 第四格：真实 self 源码的一棵树（chain.hmoca 引 lex 与 trees，三份 → 76 块 19,230 字节）；
     ; 盘上没有 self 目录（没给 --hmyr-self）时跳过。全量 12 份在 30 MB 的堆墙下放不下，
     ; 那一格留在文档里，不在这里假装。
     call run_hmyr_seed_self_test
@@ -1308,7 +1308,7 @@ long_entry:
 ; 读种子的头并报出来。格式在 HMYR 的 design/C-VM.txt 里：
 ;   HMYRB（5 字节）| 版本 u16 | 函数数 u16 | 每个函数：名字、参数量、槽数、效果名、指令数、指令流
 ; 这里只碰前九个字节。能报出版本与函数数，就说明它读懂了种子的开头 —— 而那一行数字
-; 是可以拿真实种子核对的（这一份是版本 1、203 个函数）。
+; 是可以拿真实种子核对的（这一份是版本 1、199 个函数）。
 seed_header:
     mov rsi, 0x70000
     movzx eax, word [rsi + 5]      ; 版本
@@ -6706,7 +6706,7 @@ mov rax, [rsp + 0]
 
 ; 在 Yunooka 上跑 HMYR 自举种子的 main（默认路径）：argv 只有程序自己一项，
 ; 于是编译器把内置的 fn main() -> Int { return 7 } 编出来并打印块数。
-; 入口与指令数是这个种子（74981 字节）的数：main 在偏移 73867、184 条指令。
+; 入口与指令数是这个种子（73058 字节、199 个函数）的数：main 在偏移 9797、203 条指令。
 ; 种子一换就要重算；判据在 tools/run.mjs 的「HMYR 自举种子」一行。
 run_hmyr_seed_test:
     push rbx
@@ -6721,8 +6721,8 @@ run_hmyr_seed_test:
     call puts64
     mov qword [argv_mode], 0
     mov qword [pkg_base], 0x70000
-    mov r12, 0x70000 + 73867
-    mov r13, 184
+    mov r12, 0x70000 + 9797
+    mov r13, 203
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
@@ -6763,8 +6763,8 @@ run_hmyr_seed_source_test:
     call puts64
     mov qword [argv_mode], 1
     mov qword [pkg_base], 0x70000
-    mov r12, 0x70000 + 73867
-    mov r13, 184
+    mov r12, 0x70000 + 9797
+    mov r13, 203
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
@@ -6876,7 +6876,7 @@ verify_file_disk:
     ret
 
 ; 第三格：带 import 的源。docs/self/entry.hmoca 引 ./helper.hmoca（20 个函数），
-; argv_mode=2 给 pack / out2.hmyrb / /docs/self/entry.hmoca；输出 676 字节、2 个块，
+; argv_mode=2 给 pack / out2.hmyrb / /docs/self/entry.hmoca；输出 676 字节、3 个块，
 ; 从盘上读回后的 FNV-1a 应是 995241d7（桌面 JS 编译器同一份源）。
 run_hmyr_seed_import_test:
     push rbx
@@ -6891,8 +6891,8 @@ run_hmyr_seed_import_test:
     call puts64
     mov qword [argv_mode], 2
     mov qword [pkg_base], 0x70000
-    mov r12, 0x70000 + 73867
-    mov r13, 184
+    mov r12, 0x70000 + 9797
+    mov r13, 203
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
@@ -6927,11 +6927,9 @@ run_hmyr_seed_import_test:
 
 ; 第四格：真实 self 源码的一棵 import 树。盘上 /self/chain.hmoca 在时，argv_mode=3 给
 ; pack / out3.hmyrb / /self/chain.hmoca；chain.hmoca 引 ./lex.hmoca 与 ./trees.hmoca，三份
-; 源码（12,196 + 16,964 + 1,135 字节）编出三十八个块、19,393 字节，读回的 FNV-1a 应是
-; 0154c09b —— 这是桌面种子（run-bytecode 跑 bootstrap/pack.hmtn）的读数。JS 编译器对
-; 同一棵树是 19,230 字节、755a3815：它用 Map 去重、把 lex.hmoca 里那条被入口覆盖的 main
-; 丢掉，种子把它也写进函数表（五十八个条目对五十七个，读程序时 Map 仍取最后那条 chain
-; 的 main）。所以这一格说的是「与桌面种子逐字节相同」，不是「与 JS 编译器相同」。
+; 源码（12,196 + 16,964 + 1,135 字节）编出三十八个块、19,230 字节，读回的 FNV-1a 应是
+; 755a3815 —— 桌面种子（run-bytecode 跑 bootstrap/pack.hmtn）与 JS 编译器对同一棵树的
+; 读数都是它（五十七个函数条目；种子去重后不再保留 lex.hmoca 里被入口覆盖的 main）。
 ; 盘上没有 self/chain.hmoca（没给 --hmyr-self 的构建）时只打一行 skip。
 ; 为什么不是十二份一起：那要越过 30 MB 的堆墙，HMYR 自己的 C 机器也要 3.7 GB 与
 ; 四十亿步。这一格的边界写在这里，不藏。
@@ -6953,8 +6951,8 @@ run_hmyr_seed_self_test:
     call puts64
     mov qword [argv_mode], 3
     mov qword [pkg_base], 0x70000
-    mov r12, 0x70000 + 73867
-    mov r13, 184
+    mov r12, 0x70000 + 9797
+    mov r13, 203
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
     xor rbx, rbx
@@ -6998,16 +6996,14 @@ run_hmyr_seed_self_test:
 ; 帧栈的骨架就在这几行 push/pop 里；往后加参数与局部槽，加的是这几行之间的内容，
 ; 而不是换一种结构。
 ;
-; 被调方是 块长 —— 但这个名字在种子里出现了**两次**（偏移 51006 与 66305），
-; 一个返回 256、一个返回 512。这里用后一个，因为 HMYR 自己的读取器把重名折进
-; 一个 Map 时会留下最后那个，而判据要与那一侧对得上。种子里 main 出现七次、
-; 块长与 is_punct 各两次 —— 重名不是异常，是这个种子的常态。
+; 被调方是 块长 —— 新种子去重后只有一个定义（偏移 50053），它返回 256；
+; 这里跳进去跑前两条（常量 256、返回）再回来。判据在 tools/run.mjs 的「调用」一行。
 call_test:
     push rbx                        ; 调用者的 pc
     push r12                        ; 调用者的指令流
     push r13                        ; 调用者的指令数
 
-    mov r12, 0x70000 + 66305
+    mov r12, 0x70000 + 50053
     mov r13, 2
     mov qword [stack_top], stack_base
     mov qword [frame_sp], 0
@@ -7045,12 +7041,10 @@ call_report:
 ; 上一块的 call_test 是硬编码偏移：它证明「帧能换、能回来」，但绕过了一件事 ——
 ; 一条真实的「调函数」指令拿到的是一个名字，不是一个偏移。
 ;
-; 这个种子里重名是常态：main 七次，块长与 is_punct 各两次。而 HMYR 的读程序把函数
-; 折进 Map 时后写覆盖前写，所以「按名字找」在这一侧必须等于「最后一个同名定义」。
-; 第一处匹配就收手会拿到另一个函数的返回值 —— 而两个数都漂亮，谁也不报错。
-;
-; 所以判据要两个数：byname 给出 512（后者），byname first 给出 256（前者）。
-; 一行读数分不开两种语义，两行可以。
+; 旧种子里重名是常态（main 七次，块长与 is_punct 各两次），HMYR 的读程序折进 Map 时
+; 后写覆盖前写；新种子（73058 字节）去重后每个名字只有一条，main、块长、is_punct 都是
+; 唯一的。按名字查找的两条路于是给同一个数（块长 256），两行都留着：它们仍在验「找到」
+; 与「调得动」，重名语义那一条则随旧种子一起退役。
 
 ; rdi = 名字的 UTF-16 码元，r8 = 码元数，r15 = 模式（0 走完整张表 / 1 第一个就停）
 ; 回来 rax = 1 找到 / 0 没有，rsi = 指令流起点，r13 = 指令数。
@@ -7158,8 +7152,9 @@ find_fn_by_name:
     xor r13, r13
     ret
 
-; 按名字调一次块长。两个模式合在一起跑，因为只跑后者的话，一个「取最后一个函数」
-; 的实现与一个「走完整张表、留最后那个匹配」的实现看起来一模一样 —— 而前者是错的。
+; 按名字调一次块长。两个模式合在一起跑：走完整张表与第一个就停，在新种子里各只有
+; 一条块长可找，两行都该是 256。旧种子的两个定义曾让它们分开给出 512 与 256，那一对
+; 数随 73058 的种子退役。
 run_by_name_twice:
     mov rdi, name_kuaichang
     mov r8, 2
@@ -16537,7 +16532,7 @@ run_myon_hiren_test:
     jz .missing
     ; hiren.hmtn 是数据区末尾的按块读文件：r15 = 起始扇区，rbx = 字节数；last_addr
     ; 算出来的预读地址已经超出预读区。把包用 ata_read 读进 0x200000 —— 种子
-    ; （0x70000..0x82600）与堆（0x400000 起）之间那块只被页表映着，正好放得下。
+    ; （0x70000..0x81E00）与堆（0x400000 起）之间那块只被页表映着，正好放得下。
     mov [hiren_load_sec], r15
     mov [hiren_load_len], rbx
     mov qword [hiren_load_i], 0
@@ -26354,11 +26349,10 @@ f64_to_int:
     xor eax, eax
     ret
 run_fn116:
-    ; 符位 的指令流在种子偏移 44065（0xAC21），11 条指令 —— 那是用 node 走一遍函数表
-    ; 算出来的确定位置。这里不走遍历：Map 会把重名折成一个，所以「第几个函数」在
-    ; 两侧不是同一个数（这一侧按文件顺序数，node 那边给的是 121），而这一块只需要
-    ; 一个确定的字节位置，不需要一个可能对不上的序号。
-    mov rsi, 0x70000 + 44065
+    ; 符位 的指令流在种子偏移 43112（0xA868），11 条指令 —— 那是用 node 走一遍函数表
+    ; 算出来的确定位置。这里不走遍历：Map 会把重名折成一个，而「第几个函数」在
+    ; 两侧不保证是同一个数。这一块只需要一个确定的字节位置。
+    mov rsi, 0x70000 + 43112
     mov r12, rsi
     mov r13, 11
     ; 参数进帧 0 的槽 0。「取」读的是槽区，不是运算栈 —— 所以这里直接写槽，

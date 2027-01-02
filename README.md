@@ -82,7 +82,7 @@ node tools/run.mjs
 ```
 Yunooka: boot ok
 Yunooka: stage2 ok
-Yunooka: seed ok 74981        <- 种子那一条，三选一，不进成败线
+Yunooka: seed ok 73058        <- 种子那一条，三选一，不进成败线
 Yunooka: protected mode ok
 Yunooka: long mode ok
 ```
@@ -90,7 +90,7 @@ Yunooka: long mode ok
 种子有三种结果，单独报：
 
 ```
-Yunooka: seed ok 74981    读完整份种子，前五字节是 HMYRB；数字是种子的真实长度
+Yunooka: seed ok 73058    读完整份种子，前五字节是 HMYRB；数字是种子的真实长度
 Yunooka: seed bad         读到了，但前五字节不是 HMYRB（没给 --seed 时就是这一种）
 Yunooka: seed unreadable  三批里有一批读不出来
 ```
@@ -1814,10 +1814,10 @@ run.mjs 要求块里有意图寒暄、人格 kohane/1、命令 greet。Lycoris �
 ### 在 Yunooka 里跑自举种子的编译器（2027-01-01）
 
 「在 Yunooka 里自己构建自己」的第一格已经站住：把 HMYR 的自举种子
-（`bootstrap/pack.hmtn`，74981 字节）的 main 放到 YNOK 的 exec 上跑。它的默认路径是
+（`bootstrap/pack.hmtn`，73058 字节）的 main 放到 YNOK 的 exec 上跑。它的默认路径是
 argv 只有程序自己一项，于是编译内置的 `fn main() -> Int { return 7 }`，打印块数
-「1 个块」，以数值 0 返回。seed main 在这个种子里的位置是偏移 73867、184 条指令、
-9 个槽；串口上是 `Yunooka: hmyr seed compile begin`、`1 个块`、
+「1 个块」，以数值 0 返回。seed main 在这个种子里的位置是偏移 9797、203 条指令、
+10 个槽；串口上是 `Yunooka: hmyr seed compile begin`、`1 个块`、
 `Yunooka: hmyr seed compile ret 1`、`Yunooka: hmyr seed compile end`。
 
 为此补的宿主壁：六个内置 `print`（UTF-8 写到串口，不换行）、`argv`（长度为 1 的元组，
@@ -1830,13 +1830,12 @@ argv 只有程序自己一项，于是编译内置的 `fn main() -> Int { return
 四格判据都在 run.mjs 上：「种子编译器」要求 begin 与 ret 之间只许「1 个块」、ret 1；
 「种子源编译器」是 `pack / out.hmyrb / /src.hmoca` 读盘根 `src.hmoca`（`answer` 返回 42、
 `main` 调用 `answer`，74 字节），写出 90 字节、盘上读回 FNV-1a `4a62d6f8`；「种子导入
-编译器」是 `entry.hmoca` 引 `./helper.hmoca`（20 个函数）、编 21 个函数写 2 块 676 字节、
+编译器」是 `entry.hmoca` 引 `./helper.hmoca`（20 个函数）、编 21 个函数写 3 块 676 字节、
 读回 `995241d7`；「种子真源编译器」是 `--hmyr-self` 挂进来的 `chain.hmoca`（12,196
-字节，引 `./lex.hmoca` 与 `./trees.hmoca`，三份源码、五十七个唯一函数），写 38 块
-19,393 字节、读回 `0154c09b`。前三格与桌面 JS 编译器同读数；真源那一格与桌面种子
-（`tools/run-bytecode.mjs` 跑 `bootstrap/pack.hmtn`）同读数，与 JS 编译器差 163 字节：
-种子把 `lex.hmoca` 里那条被入口覆盖的 `main` 也写进函数表（五十八个条目对五十七个，
-读程序时 Map 取最后一条 chain 的 `main`）。
+字节，引 `./lex.hmoca` 与 `./trees.hmoca`，三份源码、五十七个唯一函数），写 76 块
+19,230 字节、读回 `755a3815`。四格都与桌面 JS 编译器同读数；真源那一格也与桌面种子
+（`tools/run-bytecode.mjs` 跑 `bootstrap/pack.hmtn`）同读数 —— 种子去重后函数表是
+五十七个条目，与 JS 编译器的「合并程序」一致。
 
 支撑这几格的是四件事。写：`write_bytes` 的上限从 512 抬到 262144 字节，`fs_write_file`
 支持多页（页数 `ceil(len/512)` 至少一页；多页从尾部连续取、检查 `tail_free`、空闲数减
@@ -1857,8 +1856,8 @@ argv 只有程序自己一项，于是编译内置的 `fn main() -> Int { return
 盘根 `self/` 目录由 build.mjs 写入：`helper.hmoca`、`entry.hmoca`，加 `--hmyr-self <dir>`
 挂进来的十二份 self 源码（共 14 条，一页装得下）；不传 `--hmyr-self` 时真源那一格只打
 一行 skip 并按过。build 实测：第二段 332 扇区（上限 384，余 52 扇区）、实到 169604 字节、
-余 27004，种子 74981 字节写进偏移 169600，种子从第 341 个扇区起，预读最后一份第 1111
-号，索引表 40 条 / 静态 31 个名字；run exit 0（850 秒，其余判据全过）。
+余 27004，种子 73058 字节写进偏移 169600，种子从第 341 个扇区起，预读最后一份第 1111
+号，索引表 40 条 / 静态 31 个名字；run exit 0（848.6 秒，其余判据全过）。
 
 诚实边界：机器从 32 MiB 一路抬到 512 MiB，每一档都是被真源撞出来的。32 MiB 时
 `alloc64` 的 30 MiB 墙（`0x1E00000`）先在 wide.hmoca（heap full at `0x1E00140`）与
@@ -1868,12 +1867,12 @@ lex.hmoca（`0x1E00050`）撞；抬到 128 MiB（墙 `0x7800000`）后 lex 过�
 （`test/bootstrap-seed.test.mjs` 的 `HMYR_HEAVY` 段），十二份更大。所以这一格只编
 无 import 的模块与一棵三份的 import 树，全量要等 GC 或更大的机器。桌面 JS 的字节码
 VM（`tools/run-bytecode.mjs` 跑 `bootstrap/pack.hmtn`）编 paths / wide / lex / chain
-分别 438 / 716 / 1012 / 1905 毫秒；chain 那份 19,393 字节、0154c09b 与本机逐字节
+分别 566 / 670 / 946 / 1420 毫秒；chain 那份 19,230 字节、755a3815 与本机逐字节
 相同。`nfc` 还没做
 真正的归一化；`is_letter`/`is_mark` 是粗范围表；`pack_value` 的元组与记录、`数组`/
 `设` 还没有；`write_bytes` 只认根目录名，覆盖一个多页旧文件时不回收旧扇区；`exec`
 里的 `exec_steps` 计数（每 16M 步一行，`exec_trace` 默认 0）只在调试时开。main 的
-偏移 73867 与指令数 184 绑在这个 74981 字节的种子上，种子换版要重算。
+偏移 9797 与指令数 203 绑在这个 73058 字节的种子上，种子换版要重算。
 
 ### 为什么当初写在盘上
 
@@ -2353,11 +2352,11 @@ Yunooka: op 5
 长模式下读种子的前九个字节并报出来：
 
 ```
-Yunooka: seed v1 203
+Yunooka: seed v1 199
 ```
 
 那是 `HMYRB`（五个字节）加版本 u16、函数数 u16 —— 格式记在 HMYR 的 `design/C-VM.txt`。
-这一份是版本 1、203 个函数，而用 node 读同一个文件给的也是这两个数，所以这一行是对
+这一份是版本 1、199 个函数，而用 node 读同一个文件给的也是这两个数，所以这一行是对
 「它读懂了格式」的断言，不只是「它读了几个字节」。
 
 **种子没有压缩。** 一开始以为得先写一个解压器才能「解出一点」，查了格式才发现它就是字节码
