@@ -2395,3 +2395,32 @@ KID 的两块砖，以及它们带出的三个洞
   边界：数组定长（设 只改已有格，不能长出）；数组与元组在 + 拼接与 == 比较上没有单独
   补（compile 树用不到）；索引越界只对 设 做了检查（索引 读仍照旧不查）；nfc、粗 Unicode
   表、pack_value 的元组/记录、write_bytes 不认子路径照旧。剩余余量 50 扇区（25,600 字节）。
+
+2027-01-02 续记（十五）：第一趟收手条件修掉两条旧文案，run 2025 → 338 秒
+---------------------------------------------------------------------------
+
+  续记（十四）那趟 run 用了 2025.3 秒：第一趟循环等满 1800 秒才继续，而串口在 135 秒内
+  就写到 base exit 7 了。原因是 run.mjs 的收手条件（全程 与 交互完）里有两条对不上
+  现在串口的旧条目：
+    · 全程 里的 "Yunooka: second disk ok" 不出现；实际行是
+      "Yunooka: shared -> Yunooka second disk ok"（shared 前缀加第二块盘 hello.txt 的内容）。
+    · 交互完 里的 move 正则要求 "move ready ... move again ... progmove [0-9A-F]"；
+      实际串口是 "Yunooka: progmove Yunooka: move ready" 同一行（progmove 后面没有数，见
+      stage2.asm），move again 之后才打三组十六位十六进制，两趟的值还不同（第一趟
+      1F 0 1F；第二趟 0 1F 1F，中间可能隔着 wait timeout 行）。
+  两条都改对：全程 那一项换成 "Yunooka: shared -> "；move 正则改成
+  /Yunooka: progmove[\s\S]*?Yunooka: move ready[\s\S]*?Yunooka: move again[\s\S]*?
+  [0-9A-F]{16} [0-9A-F]{16} [0-9A-F]{16}/。
+
+  只把文案改对还不够：交互完 最后一项（lycoris admit end）在串口 653 行，后面还有
+  reclaim / dirfull / trap / base exit 7（到 667 行）。以前等满窗口才读到全份，现在会
+  提前满足，所以给 break 条件加了 收尾完 = 串口有最后一行 "Yunooka: base exit 7"
+  （基础库退出后机器停机，后面不会再有输出）。
+
+  实测：build exit 0（334 扇区、171008 字节、实到 170652、余 25956、种子写进偏移 170648、
+  种子从第 343 扇区起）；run exit 0、338 秒（第一趟约 140 秒、第二趟约 170 秒；上次
+  2025.3 秒）。四格种子仍过（1 个块 / 90 4A62D6F8 / 3 个块 676 995241D7 / 244 个块
+  62,365 b5ba507f），reclaim ok 3522 3522、overwrite 3522、multi 3523 3525，其余判据
+  全过（HIREN 行协议、声明同居、此电脑 甲 34 乙 2、验签 3 组、基础退、HIREN删落盘）；
+  audit 181 条、langs 13 passed。第二趟串口（serial2.log）也有：seed ok 73058、save
+  survived、hiren delete end。

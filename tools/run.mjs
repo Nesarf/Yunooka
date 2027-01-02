@@ -75,7 +75,9 @@ const 全程 = [
   "Yunooka: open ",
   "Yunooka: open docs/",
   "Yunooka: open docs/sub/",
-  "Yunooka: second disk ok",
+  // 第二块盘那一格的实际串口行是 shared -> <另一份文件系统里的 hello.txt 内容>；
+  // 旧文案（Yunooka: second disk ok）不会出现，收手条件因此以前总等满窗口。
+  "Yunooka: shared -> ",
   "Yunooka: wrote -> ",
   "Yunooka: share twice",
   "Yunooka: pci dev ",
@@ -590,8 +592,7 @@ let 送过hiren键 = false;
 // 收手的条件里带着「移窗也跑完了」，所以正常情况下这个上限用不满。
   // 自举种子在 YNOK 里编一棵真实 self 树（compile → lex/body/f64/compile-number/compile-builtins，
   // f64 再引 wide，十份源码）要跑一阵子：YNOK 上实测约 135 秒（桌面种子 5.0 秒），第一趟给到
-  // 1800 秒。顺带一提：第一趟的收手条件里「Yunooka: second disk ok」是旧文案，串口不会出现，
-  // 所以这一循环总会等满窗口才继续 —— 判据不看它，等满不影响结果，只是把这一趟拉长。
+  // 1800 秒 —— 这个上限是兜底；收手条件等最后一行 base exit 7，正常约 140 秒就会继续。
   for (let i = 0; i < 12000; i++) {
   睡(150);
   // 先把串口读一遍，再判断。这一句的位置是这一格修的那处：以前它在键盘那一段之后，
@@ -732,7 +733,11 @@ let 送过hiren键 = false;
     const 交互完 = /Yunooka: shell ready[\s\S]*?Yunooka: shell> files/.test(读到)
       && /Yunooka: repl ready[\s\S]*?Yunooka: repl-live> letters/.test(读到)
       && /Yunooka: calc ready[\s\S]*?=2\.000000/.test(读到)
-      && /Yunooka: move ready[\s\S]*?Yunooka: move again[\s\S]*?Yunooka: progmove [0-9A-F]/.test(读到)
+      // move 那一格：progmove 前缀与 move ready 在同一行（progmove 后面没有数，见
+      // stage2.asm），数字在 move again 之后（第二趟中间还可能隔着 wait timeout 行），
+      // 而且两趟的值不同（第一趟 1F 0 1F；第二趟 0 1F 1F）。所以只要求三组十六位
+      // 十六进制。旧正则按旧文案找 progmove [0-9A-F]，永远匹配不上，会让第一趟白等满窗口。
+      && /Yunooka: progmove[\s\S]*?Yunooka: move ready[\s\S]*?Yunooka: move again[\s\S]*?[0-9A-F]{16} [0-9A-F]{16} [0-9A-F]{16}/.test(读到)
       && /Yunooka: event src=\d+/.test(读到)
       && /Yunooka: reject again[\s\S]*?Yunooka: input src=2 rejected=unregistered/.test(读到)
       && /Yunooka: unbound ready[\s\S]*?Yunooka: input src=2 rejected=unbound/.test(读到)
@@ -748,7 +753,11 @@ let 送过hiren键 = false;
       && (!fs.existsSync(path.join(建, "hiren.hmtn"))
         || (/Yunooka: hiren kbd end[\s\S]*?Yunooka: lycoris admit end/.test(读到)
           && /Yunooka: lycoris sig ok=4 digest=2 cross=2 sigbad=3/.test(读到)));
-    if (交互完 && 全程.every((s) => 读到.includes(s)) && 步数 >= 4 && 结果数 >= 2 && 按名数 >= 2) break;
+    // 最后一行是基础库的退出（base exit 7 之后机器停机）：等它出现才收手，前面的回收、
+    // 目录满、陷阱与基础退才都进了这一份快照。以前靠 全程 里一条不出现的旧文案兜底地
+    // 等满窗口，文案改对之后要把真正的收尾写进条件，否则会在 lycoris admit end 处断早。
+    const 收尾完 = /^Yunooka: base exit 7\s*$/m.test(读到);
+    if (交互完 && 全程.every((s) => 读到.includes(s)) && 步数 >= 4 && 结果数 >= 2 && 按名数 >= 2 && 收尾完) break;
   }
 }
 
