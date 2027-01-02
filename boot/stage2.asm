@@ -29,7 +29,7 @@
 ; 这个是「真的占了多少」（build 那条检查要求它与实际一致），而「能长到多大」
 ; 是 build.mjs 里的 第二段上限扇区。两个数不是一回事：上限管 loader 读几批与种子从哪
 ; 起，而这个数管盘上第二段占到哪里。
-stage2_sectors equ 332
+stage2_sectors equ 333
 loader_sectors equ 8                   ; 加载器占几个扇区，由 build 核对
 seed_lba       equ 1 + loader_sectors + stage2_sectors   ; 引导 1 + 加载器 + 主体
 
@@ -5008,9 +5008,21 @@ exec:
     mov rdi, [del_start]
     test rdi, rdi
     jz .remove_no_data
-    cmp qword [del_size], 512
-    ja .remove_no_data
+    ; 多页也全部放回去（2027-01-02）：页数 = ceil(del_size / 512)、至少一页。
+    mov rax, [del_size]
+    add rax, 511
+    shr rax, 9
+    test rax, rax
+    jnz .remove_pages_ok
+    mov rax, 1
+.remove_pages_ok:
+    mov [del_pages], rax
+.remove_free_loop:
+    mov rdi, [del_start]
     call fs_free_sector
+    inc qword [del_start]
+    dec qword [del_pages]
+    jnz .remove_free_loop
 .remove_no_data:
     mov [last_dir_sec], r13
     mov rdi, 1024
@@ -11053,6 +11065,78 @@ run_reclaim_test:
     mov rax, [reclaim_a]
     call put_num64
     call put_nl64
+    ; ---- 多页覆盖（2027-01-02）：三页文件被同名三页覆盖，旧三页全回空闲链 ----
+    mov rax, 1100
+    call alloc64
+    mov r14, rax
+    xor rax, rax
+.multi_fill:
+    mov byte [r14 + rax], 0x41
+    inc rax
+    cmp rax, 1100
+    jb .multi_fill
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, r14
+    mov rcx, 1100
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rax, [last_write_sec]
+    mov [reclaim_a], rax
+    mov [write_dir], r13
+    mov rdi, fs_reclaim_name
+    mov rsi, r14
+    mov rcx, 1100
+    call fs_write_file
+    mov qword [write_dir], 0
+    test rax, rax
+    jz .fail
+    mov rdi, 1024
+    call fs_load
+    mov eax, [rsi + 32]
+    mov [reclaim_b], rax
+    mov rcx, [reclaim_a]
+    add rcx, 2
+    cmp rcx, rax
+    jne .fail
+    mov rdi, rcx
+    call fs_load
+    mov eax, [rsi]
+    mov rdx, [reclaim_a]
+    inc rdx
+    cmp rax, rdx
+    jne .fail
+    mov rdi, rdx
+    call fs_load
+    mov eax, [rsi]
+    cmp rax, [reclaim_a]
+    jne .fail
+    mov rsi, line_reclaim_multi_ok
+    call puts64
+    mov rax, [reclaim_a]
+    call put_num64
+    mov al, ' '
+    call putc64
+    mov rax, [reclaim_b]
+    call put_num64
+    call put_nl64
+    ; 清理：删条目，并把覆盖后的那份三页放回空闲链
+    mov rdi, fs_reclaim_name
+    mov rsi, r13
+    call fs_delete
+    test rax, rax
+    jz .fail
+    mov rax, [del_start]
+    mov [reclaim_a], rax
+    mov qword [ov_pages], 3
+.multi_free:
+    mov rdi, [reclaim_a]
+    call fs_free_sector
+    inc qword [reclaim_a]
+    dec qword [ov_pages]
+    jnz .multi_free
     jmp .done
 .fail:
     mov rsi, line_reclaim_fail
@@ -18146,8 +18230,8 @@ fs_write_file:
     ; rcx 在 .cmp_end 里已经算好，指着这一条的类型字节；rcx + 1 是扇区、rcx + 5 是字节数。
     ; 三项要在拷贝之前改 —— rep movsb 会把 rcx 用成计数器。
     ;
-    ; 旧扇区不回收：这一版的数据分配是一个减法（下一个空扇区永远在最后），没有回收。
-    ; 覆盖几次就浪费掉几个扇区，这是已知的账，不是漏掉的。
+    ; 旧数据页全部还回空闲链（2027-01-02）：页数 = ceil(旧字节数 / 512)、至少一页。
+    ; 旧多页文件的数据页是尾部连续分配的，所以首页加页数就是全部。
     mov rsi, line_write_over
     call puts64
     mov eax, [rcx + 1]
@@ -18167,9 +18251,20 @@ fs_write_file:
     mov rdi, [ov_start]
     test rdi, rdi
     jz .exists_no_oldfree
-    cmp qword [ov_size], 512
-    ja .exists_no_oldfree
+    mov rax, [ov_size]
+    add rax, 511
+    shr rax, 9
+    test rax, rax
+    jnz .old_pages_ok
+    mov rax, 1
+.old_pages_ok:
+    mov [ov_pages], rax
+.old_free_loop:
+    mov rdi, [ov_start]
     call fs_free_sector
+    inc qword [ov_start]
+    dec qword [ov_pages]
+    jnz .old_free_loop
 .exists_no_oldfree:
     cmp qword [alloc_from_free], 0
     jne .exists_nodec
@@ -27594,9 +27689,11 @@ save_chars: dq 0
 alloc_from_free: dq 0
 ov_start: dq 0
 ov_size: dq 0
+ov_pages: dq 0
 del_type: dq 0
 del_start: dq 0
 del_size: dq 0
+del_pages: dq 0
 reclaim_a: dq 0
 reclaim_b: dq 0
 remove_persist: dq 0
@@ -28560,6 +28657,7 @@ line_hiren_kbd_timeout: db "Yunooka: hiren kbd timeout", 13, 10, 0
 line_reclaim_ok: db "Yunooka: reclaim ok ", 0
 line_reclaim_fail: db "Yunooka: reclaim fail ", 0
 line_reclaim_over_ok: db "Yunooka: reclaim overwrite ok ", 0
+line_reclaim_multi_ok: db "Yunooka: reclaim multi ok ", 0
 line_ly_entry_begin: db "Yunooka: lycoris entry begin", 13, 10, 0
 line_ly_entry_end: db "Yunooka: lycoris entry end", 13, 10, 0
 line_ly_admit_begin: db "Yunooka: lycoris admit begin", 13, 10, 0

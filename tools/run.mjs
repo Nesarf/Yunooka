@@ -1666,9 +1666,12 @@ const hirenLyAdmit块 = 取hiren块("Yunooka: lycoris admit begin", "Yunooka: ly
 const hirenLySig块 = 取hiren块("Yunooka: lycoris sig begin", "Yunooka: lycoris sig end");
 const 回收行 = /Yunooka: reclaim (ok|fail) (\d+) (\d+)/.exec(读到);
 const 回收覆行 = /Yunooka: reclaim overwrite ok (\d+)/.exec(读到);
+// 多页覆盖（2027-01-02）：三页文件被同名覆盖后旧三页全回空闲链，链头是旧首页 + 2。
+const 回收多行 = /Yunooka: reclaim multi ok (\d+) (\d+)/.exec(读到);
 const 回收成 = 回收行 !== null && 回收行[1] === "ok"
   && 回收行[2] === 回收行[3] && 回收行[2] !== "0"
-  && 回收覆行 !== null && 回收覆行[1] === 回收行[2];
+  && 回收覆行 !== null && 回收覆行[1] === 回收行[2]
+  && 回收多行 !== null && Number(回收多行[2]) === Number(回收多行[1]) + 2;
 const 小时问候 = (h) => {
   const 时段 = h >= 5 && h < 11 ? "清晨"
     : h >= 11 && h < 14 ? "午间"
@@ -1758,7 +1761,8 @@ if (有hiren包) {
 }
 console.log("扇区回收   " + (回收成
   ? "通过：删除后再写与覆盖旧扇区都回到同一格 " + 回收行[2]
-  : (回收行 ? "不通过：" + 回收行[0] : "(没跑到)")));
+    + "；多页覆盖三页的链头 " + 回收多行[2] + "（旧首页 " + 回收多行[1] + " 加二）"
+  : (回收行 ? "不通过：" + 回收行[0] + (回收多行 ? " / multi " + 回收多行[0] : " / multi 行缺") : "(没跑到)")));
 
 // 分段读：宿主把一行八个字符按 3、2、3、3 分四次抄出来。
 //
